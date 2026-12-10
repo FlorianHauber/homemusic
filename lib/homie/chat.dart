@@ -362,7 +362,7 @@ class HomiePageState extends State<HomiePage> {
       showDragHandle: true,
       builder: (c) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (!kIsWeb && isAndroid)
+          if (!kIsWeb && (isAndroid || isIOS))
             ListTile(leading: const Icon(Icons.photo_camera_outlined), title: const Text('Camera'), onTap: () => Navigator.pop(c, 'camera')),
           ListTile(leading: const Icon(Icons.photo_outlined), title: const Text('Photos'), onTap: () => Navigator.pop(c, 'photos')),
           ListTile(leading: const Icon(Icons.attach_file_rounded), title: const Text('File'), onTap: () => Navigator.pop(c, 'file')),

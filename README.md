@@ -19,12 +19,28 @@ The server side (Navidrome, the homemusic API, Caddy, Cloudflare Tunnel) runs in
 the home server. The app talks to one address, `https://hauber.beer` by default; any other
 server address works on the login screen.
 
+## Same features everywhere
+
+Rule for every change: a feature ships on Android, iPhone, Linux and the web player in the
+same release. One Flutter codebase builds all four, so a feature is only left out where the
+platform itself cannot do it. Those cases are listed here; keep the list current.
+
+| Feature | Android | iPhone | Linux | Web |
+|---|---|---|---|---|
+| Music, playlists, search, radio, lyrics, Connect, videos, torrents, accounts, Homie | yes | yes | yes | yes |
+| Offline songs and videos | yes | yes | yes | no: a browser tab has no file storage |
+| Equalizer, loudness boost | yes | no | no | no: only Android's audio effects API offers them |
+| "Keep music playing" (battery) | yes | n/a | n/a | n/a: Android power saving only |
+| Update from inside the app | yes | no: AltStore/Sideloadly refresh it | yes | always the newest version |
+| Share a link or file into the app | yes | no: needs an iOS share extension | no | no |
+| Homie camera button | yes | yes | no camera API | no camera API |
+
 ## Install
 
 | Device | How |
 |---|---|
 | Android | Download [homemusic.apk](https://github.com/FlorianHauber/homemusic/releases/latest/download/homemusic.apk) on the phone and open it. Updates come from inside the app. |
-| Linux (x86_64) | `curl -fsSL https://raw.githubusercontent.com/FlorianHauber/homemusic/main/install.sh \| bash` |
+| Linux (x86_64) | `curl -fsSL https://raw.githubusercontent.com/FlorianHauber/homemusic/main/install.sh \| bash`. It installs missing system libraries itself (GTK 3, libmpv 2, OpenGL ES, fonts) with apt, pacman, dnf, zypper or xbps. Systems too old for the native app (Ubuntu 22.04, Mint 21) get the web player as an app window. |
 | iPhone | Get `homemusic.ipa` from the [latest release](https://github.com/FlorianHauber/homemusic/releases/latest) and install it with [AltStore](https://altstore.io) or [Sideloadly](https://sideloadly.io) (both sign it with your free Apple ID). |
 | Browser | Open `https://hauber.beer/player/` |
 
