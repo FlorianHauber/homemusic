@@ -1,0 +1,48 @@
+name: homemusic
+description: "homemusic: music, videos and Homie from hauber.beer"
+publish_to: 'none'
+version: 2.0.0+20
+
+environment:
+  sdk: ^3.14.2
+
+dependencies:
+  audio_service: ^0.18.19
+  audio_session: ^0.2.4
+  cached_network_image: ^4.1.1
+  crypto: ^3.0.8
+  file_picker: ^13.6.0
+  flutter:
+    sdk: flutter
+  flutter_markdown_plus: ^1.0.12
+  http: ^1.6.0
+  image_picker: ^1.2.4
+  just_audio: ^0.10.6
+  just_audio_media_kit: ^2.1.0
+  media_kit: ^1.2.6
+  media_kit_libs_video: ^1.0.7
+  media_kit_video: ^2.0.1
+  open_filex: ^5.0.0
+  package_info_plus: ^10.2.2
+  path_provider: ^2.1.6
+  permission_handler: ^13.1.1
+  record: ^7.2.0
+  rxdart: ^0.28.0
+  share_plus: ^13.3.1
+  shared_preferences: ^2.5.6
+  url_launcher: ^6.3.3
+  uuid: ^4.7.0
+  wakelock_plus: ^1.8.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+
+# media_kit 1.2.6 with mpv Lua scripts disabled (see third_party/media_kit, "homemusic patch")
+dependency_overrides:
+  media_kit:
+    path: third_party/media_kit

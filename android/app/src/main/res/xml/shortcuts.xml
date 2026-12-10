@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="shuffle" android:enabled="true"
+        android:icon="@mipmap/ic_launcher" android:shortcutShortLabel="@string/sc_shuffle">
+        <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="at.homemusic.homemusic"
+            android:targetClass="at.homemusic.homemusic.MainActivity"
+            android:data="homemusic://shuffle" />
+    </shortcut>
+    <shortcut android:shortcutId="homie" android:enabled="true"
+        android:icon="@mipmap/ic_launcher" android:shortcutShortLabel="@string/sc_homie">
+        <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="at.homemusic.homemusic"
+            android:targetClass="at.homemusic.homemusic.MainActivity"
+            android:data="homemusic://homie" />
+    </shortcut>
+</shortcuts>
