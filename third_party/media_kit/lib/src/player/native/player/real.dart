@@ -2323,11 +2323,26 @@ class NativePlayer extends PlatformPlayer {
         // Set --vid=no by default to prevent redundant video decoding.
         // [VideoController] internally sets --vid=auto upon attachment to enable video rendering & decoding.
         if (!test) 'vid': 'no',
-        // homemusic patch: mpv's built-in Lua scripts (ytdl_hook etc.) raise Lua
-        // errors whose unwinding crashes inside Flutter's Linux engine (SIGSEGV in
-        // libluajit via libflutter's _Unwind_RaiseException). The app needs none.
+        // homemusic patch: mpv's Lua scripts raise (caught) Lua errors. With
+        // LuaJIT (Arch, Manjaro, EndeavourOS, CachyOS) every error unwinds
+        // through _Unwind_RaiseException, and libflutter_linux_gtk.so exports
+        // its own LLVM libunwind copy of it: SIGSEGV. stats.lua and console.lua
+        // hit such an error in about 1 of 3 first plays. The app needs no script.
+        // load-scripts=no only skips ~/.config/mpv/scripts; each built-in
+        // script has its own switch. mpv ignores the switches it doesn't know
+        // (load-select 0.39+, load-positioning/load-commands 0.40+,
+        // load-context-menu 0.41+). linux/runner/CMakeLists.txt fixes the
+        // unwinder itself.
         'load-scripts': 'no',
+        'osc': 'no',
         'ytdl': 'no',
+        'load-stats-overlay': 'no',
+        'load-osd-console': 'no',
+        'load-auto-profiles': 'no',
+        'load-select': 'no',
+        'load-positioning': 'no',
+        'load-commands': 'no',
+        'load-context-menu': 'no',
       };
 
       if (Platform.isAndroid &&

@@ -19,6 +19,14 @@ apply_standard_settings(${BINARY_NAME})
 # Add preprocessor definitions for the application ID.
 add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
 
+# homemusic: libflutter_linux_gtk.so exports LLVM libunwind's _Unwind_* symbols.
+# When it comes before libgcc_s.so.1 in the lookup order, every C++ exception
+# in the process aborts (std::terminate) and every LuaJIT error in libmpv
+# segfaults. Listing libgcc_s.so.1 as the first DT_NEEDED entry makes the
+# GCC unwinder win the lookup for all libraries.
+target_link_options(${BINARY_NAME} BEFORE PRIVATE
+  "LINKER:--push-state,--no-as-needed" "-lgcc_s" "LINKER:--pop-state")
+
 # Add dependency libraries. Add any application-specific dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)

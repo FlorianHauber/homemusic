@@ -44,6 +44,12 @@ function(APPLY_STANDARD_SETTINGS TARGET)
   target_compile_options(${TARGET} PRIVATE -Wall -Werror)
   target_compile_options(${TARGET} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:-O3>")
   target_compile_definitions(${TARGET} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:NDEBUG>")
+  # homemusic: build against the GLib 2.72 API so the bundle also starts on
+  # Debian 12 (GLib 2.74). Newer headers otherwise emit
+  # g_once_init_enter_pointer (GLib 2.80) and g_string_free_and_steal (2.76).
+  target_compile_definitions(${TARGET} PRIVATE
+    GLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_72
+    GLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_72)
 endfunction()
 
 # Flutter library and tool build rules.

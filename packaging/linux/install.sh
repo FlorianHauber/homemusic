@@ -16,6 +16,13 @@ if [ "${1:-}" = remove ]; then
     exit 0
 fi
 
+no_libmpv2() {
+    echo "!! homemusic needs libmpv.so.2 (mpv 0.35 or newer). This system only offers an"
+    echo "!! older libmpv (Ubuntu 22.04 and Linux Mint 21 ship libmpv1 = mpv 0.34)."
+    echo "!! Use Ubuntu 24.04, Linux Mint 22, Debian 12, Fedora or Arch, or the web player"
+    echo "!! at https://hauber.beer."
+    exit 1
+}
 LIBS=$(ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null || true)
 need() { [[ "$LIBS" != *"$1"* ]]; }
 if need libmpv.so.2 || need libgtk-3.so.0 || need libGLESv2.so.2 || need libEGL.so.1; then
@@ -23,7 +30,9 @@ if need libmpv.so.2 || need libgtk-3.so.0 || need libGLESv2.so.2 || need libEGL.
     if command -v pacman >/dev/null; then
         sudo pacman -S --needed --noconfirm gtk3 mpv mesa
     elif command -v apt-get >/dev/null; then
-        sudo apt-get update -qq && sudo apt-get install -y libgtk-3-0 libmpv2 libegl1 libgles2
+        sudo apt-get update -qq
+        apt-cache show libmpv2 >/dev/null 2>&1 || no_libmpv2
+        sudo apt-get install -y libgtk-3-0 libmpv2 libegl1 libgles2
     elif command -v dnf >/dev/null; then
         sudo dnf install -y gtk3 mpv-libs mesa-libEGL mesa-libGLES
     elif command -v zypper >/dev/null; then
@@ -32,6 +41,16 @@ if need libmpv.so.2 || need libgtk-3.so.0 || need libGLESv2.so.2 || need libEGL.
         echo "!! Install GTK 3 and libmpv (libmpv.so.2) with your package manager, then run this again."
         exit 1
     fi
+fi
+LIBS=$(ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null || true)
+need libmpv.so.2 && no_libmpv2
+# Refuse to install a bundle that cannot start here (missing library or a
+# GLib/GTK too old for it); the app would otherwise just not open.
+MISSING=$(ldd -r "$HERE/bundle/homemusic" 2>&1 | grep -E "not found|undefined symbol" | sort -u || true)
+if [ -n "$MISSING" ]; then
+    echo "!! homemusic cannot run on this system, these libraries or symbols are missing:"
+    echo "$MISSING" | sed 's/^/!!   /'
+    exit 1
 fi
 command -v xdg-open >/dev/null || echo "(tip: install xdg-utils so links open in your browser)"
 

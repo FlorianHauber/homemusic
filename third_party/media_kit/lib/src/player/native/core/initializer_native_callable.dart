@@ -39,6 +39,11 @@ class InitializerNativeCallable {
     Map<String, String> options = const {},
   }) async {
     final ctx = mpv.mpv_create();
+    // homemusic patch: mpv_create returns NULL (e.g. non-C LC_NUMERIC); every
+    // later libmpv call would dereference it and segfault.
+    if (ctx == nullptr) {
+      throw Exception('libmpv: mpv_create() failed, audio playback unavailable');
+    }
     for (final entry in options.entries) {
       final name = entry.key.toNativeUtf8();
       final value = entry.value.toNativeUtf8();
