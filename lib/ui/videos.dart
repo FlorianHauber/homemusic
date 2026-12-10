@@ -462,8 +462,11 @@ class _TorrentsPageState extends State<TorrentsPage> {
   }
 
   String _musicStatus(Torrent t) => switch (t.jobStatus) {
-        'scanning' => 'Adding ${t.expected} songs to the library…',
-        'done' => 'In your library: ${t.songs} songs${t.playlistName != null && t.playlistName!.isNotEmpty ? ' · added to "${t.playlistName}"' : ''}',
+        'scanning' => t.expected > 0
+            ? 'Adding ${t.expected} songs to the library${t.reused > 0 ? ' (${t.reused} there already)' : ''}…'
+            : 'All ${t.reused} songs are in your library already…',
+        'done' => 'In your library: ${t.songs} songs${t.reused > 0 ? ' (${t.reused} were there already, not copied again)' : ''}'
+            '${t.playlistName != null && t.playlistName!.isNotEmpty ? ' · added to "${t.playlistName}"' : ''}',
         'no-audio' => 'Done · no music files in this torrent',
         'not-found' => 'Copied, but the library scan did not find the songs',
         _ => 'Done · ${fmtBytes(t.size)}${t.jobError != null ? ' · ${t.jobError}' : ''}',

@@ -12,6 +12,7 @@ import 'common.dart';
 import 'get.dart';
 import 'detail.dart';
 import 'settings.dart';
+import 'vault.dart';
 import 'videos.dart';
 
 // ============================================================== Home
@@ -33,7 +34,15 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(_greeting, style: const TextStyle(fontWeight: FontWeight.w700)),
+        title: SwipeUnlock(
+          child: SizedBox(
+            width: double.infinity,
+            height: kToolbarHeight,
+            child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(_greeting, style: const TextStyle(fontWeight: FontWeight.w700))),
+          ),
+        ),
         actions: [
           ListenableBuilder(
             listenable: Updater.I,
@@ -239,7 +248,15 @@ class _SearchPageState extends State<SearchPage> {
                   }),
           ],
           onChanged: _changed,
-          onSubmitted: (v) => _run(v.trim()),
+          onSubmitted: (v) async {
+            final q = v.trim();
+            if (VaultGate.member && q.length >= 4 && await VaultGate.tryOpen(context, q)) {
+              _c.clear();
+              _run('');
+              return;
+            }
+            _run(q);
+          },
         ),
       ),
       body: r == null

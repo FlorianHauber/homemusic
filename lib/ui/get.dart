@@ -210,6 +210,7 @@ class _PlaylistPicker extends StatelessWidget {
             child: Text('${hit.name}\n${fmtBytes(hit.size)}',
                 maxLines: 3, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall),
           ),
+          _OnServer(hit.name),
           ListTile(
             leading: const Icon(Icons.library_music_outlined),
             title: const Text('Library only'),
@@ -249,5 +250,42 @@ class _PlaylistPicker extends StatelessWidget {
             ),
           ),
         ]),
+      );
+}
+
+/// What of this torrent the server has already (any user's library), judged by
+/// the torrent name. Songs your library has are not copied again on import.
+class _OnServer extends StatelessWidget {
+  const _OnServer(this.name);
+  final String name;
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<({List<LibraryMatch> albums, int songs})>(
+        future: Api.I.libraryCheck(name),
+        builder: (c, s) {
+          final r = s.data;
+          if (r == null || r.albums.isEmpty) return const SizedBox();
+          final cs = Theme.of(context).colorScheme;
+          final yours = r.albums.where((a) => a.yours).toList();
+          final a = r.albums.first;
+          return Container(
+            margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: cs.tertiaryContainer, borderRadius: BorderRadius.circular(12)),
+            child: Row(children: [
+              Icon(Icons.inventory_2_outlined, color: cs.onTertiaryContainer),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  yours.isNotEmpty
+                      ? 'Already in your library: "${yours.first.album}" by ${yours.first.artist} (${yours.first.songs} songs). '
+                          'Those songs are not copied again.'
+                      : 'Already on the server: "${a.album}" by ${a.artist} (${a.songs} songs, in someone else\'s library).',
+                  style: TextStyle(color: cs.onTertiaryContainer),
+                ),
+              ),
+            ]),
+          );
+        },
       );
 }

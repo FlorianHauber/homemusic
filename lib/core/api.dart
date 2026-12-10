@@ -255,14 +255,83 @@ class Api {
     return j;
   }
 
-  Future<({String user, bool homie, bool admin})> me() async {
+  Future<({String user, bool homie, bool admin, bool vault})> me() async {
     try {
       final j = await apiGet('/api/me') as Map;
-      return (user: '${j['user']}', homie: j['homie'] == true, admin: j['admin'] == true);
+      return (user: '${j['user']}', homie: j['homie'] == true, admin: j['admin'] == true, vault: j['vault'] == true);
     } catch (_) {
-      return (user: _user, homie: false, admin: false);
+      return (user: _user, homie: false, admin: false, vault: false);
     }
   }
+
+  // ---- songs already on the server, song details
+  Future<({List<LibraryMatch> albums, int songs})> libraryCheck(String q) async {
+    final j = await apiPost('/api/library/check', {'q': q}) as Map;
+    return (
+      albums: [for (final a in j['albums'] as List? ?? []) LibraryMatch.fromJson(a as Map)],
+      songs: (j['songs'] as num? ?? 0).toInt(),
+    );
+  }
+
+  Future<SongInfo> songInfo(String id) async =>
+      SongInfo.fromJson(await apiGet('/api/songinfo/${Uri.encodeComponent(id)}') as Map);
+
+  Future<Song> song(String id) async => Song.fromJson((await sub('getSong', {'id': id}))['song'] as Map);
+
+  // ---- hidden space (the server answers 404 to non-members)
+  Future<({String token, bool owner})?> vaultUnlock(String secret) async {
+    try {
+      final j = await apiPost('/api/vault/unlock', {'secret': secret}) as Map;
+      return (token: '${j['token']}', owner: j['owner'] == true);
+    } on ApiError catch (e) {
+      if (e.code == 403 || e.code == 404) return null;
+      rethrow;
+    }
+  }
+
+  Future<({List<VaultItem> items, int total})> vaultFeed(String vt, {int offset = 0, int limit = 20}) async {
+    final j = await apiGet('/api/vault/feed', {'vt': vt, 'offset': '$offset', 'limit': '$limit'}) as Map;
+    return (
+      items: [for (final e in j['items'] as List? ?? []) VaultItem.fromJson(e as Map)],
+      total: (j['total'] as num? ?? 0).toInt(),
+    );
+  }
+
+  String vaultFileUrl(String vt, String id) => api('/api/vault/file/$id', {'vt': vt}).toString();
+  String vaultThumbUrl(String vt, String id) => api('/api/vault/thumb/$id', {'vt': vt}).toString();
+  Future<void> vaultDelete(String vt, String id) => _json(_c.delete(api('/api/vault/item/$id', {'vt': vt})));
+
+  /// One chunk of an upload. Returns the size the server has (on an offset mismatch too).
+  Future<int> vaultUploadChunk(String vt, String id, int offset, List<int> bytes,
+      {bool done = false, String name = '', String caption = ''}) async {
+    final r = await _c
+        .post(
+            api('/api/vault/upload', {
+              'vt': vt,
+              'id': id,
+              'offset': '$offset',
+              if (done) 'done': '1',
+              if (done) 'name': name,
+              if (done && caption.isNotEmpty) 'caption': caption,
+            }),
+            body: bytes,
+            headers: {'Content-Type': 'application/octet-stream'})
+        .timeout(const Duration(minutes: 10));
+    dynamic j;
+    try {
+      j = jsonDecode(utf8.decode(r.bodyBytes));
+    } catch (_) {}
+    if (r.statusCode == 409 && j is Map && j['size'] is num) return (j['size'] as num).toInt();
+    if (r.statusCode >= 400) {
+      throw ApiError(j is Map && j['error'] != null ? '${j['error']}' : 'Upload failed (${r.statusCode})', r.statusCode);
+    }
+    return j is Map && j['size'] is num ? (j['size'] as num).toInt() : offset + bytes.length;
+  }
+
+  Future<Map> vaultSettings(String vt) async => await apiGet('/api/vault/settings', {'vt': vt}) as Map;
+  Future<Map> vaultSaveSettings(String vt, Map<String, dynamic> body) async =>
+      await _json(_c.post(api('/api/vault/settings', {'vt': vt}),
+          body: jsonEncode(body), headers: {'Content-Type': 'application/json'})) as Map;
 
   // ---- accounts
   Future<List<Account>> users() async => [for (final u in await apiGet('/api/users') as List) Account.fromJson(u as Map)];
