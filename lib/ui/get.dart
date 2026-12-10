@@ -27,6 +27,31 @@ class _TorrentSearchPageState extends State<TorrentSearchPage> {
   Timer? _poll;
   int _polls = 0;
 
+  /// Music: what the server has already, for the search text and per result name.
+  LibraryCheck? _queryCheck;
+  final _checks = <String, LibraryCheck>{};
+
+  Future<void> _checkQuery(String q) async {
+    try {
+      final r = await Api.I.libraryCheck(q);
+      if (mounted && _c.text.trim() == q) setState(() => _queryCheck = r);
+    } catch (_) {}
+  }
+
+  Future<void> _checkHits(List<TorrentHit> hits) async {
+    final names = {for (final h in hits) h.name}.where((n) => !_checks.containsKey(n)).toList();
+    if (names.isEmpty) return;
+    try {
+      final r = await Api.I.libraryCheckMany(names);
+      if (!mounted) return;
+      setState(() {
+        for (var i = 0; i < names.length && i < r.length; i++) {
+          _checks[names[i]] = r[i];
+        }
+      });
+    } catch (_) {}
+  }
+
   @override
   void initState() {
     super.initState();
@@ -54,7 +79,9 @@ class _TorrentSearchPageState extends State<TorrentSearchPage> {
       _err = null;
       _running = true;
       _total = 0;
+      _queryCheck = null;
     });
+    if (widget.music) _checkQuery(q);
     try {
       _id = await Api.I.searchTorrents(q, _cat);
       _polls = 0;
@@ -77,6 +104,7 @@ class _TorrentSearchPageState extends State<TorrentSearchPage> {
         _total = r.total;
         _running = !done;
       });
+      if (widget.music) _checkHits(r.hits);
       if (done) _poll?.cancel();
     } catch (e) {
       if (mounted) setState(() {_err = '$e'; _running = false;});
@@ -180,12 +208,18 @@ class _TorrentSearchPageState extends State<TorrentSearchPage> {
                   ? const EmptyState('Nothing found', icon: Icons.search_off_rounded)
                   : ListView.builder(
                       padding: const EdgeInsets.only(bottom: 24),
-                      itemCount: hits.length,
+                      itemCount: hits.length + 1,
                       itemBuilder: (c, i) {
-                        final h = hits[i];
+                        if (i == 0) return _queryCheck == null ? const SizedBox() : _OnServerBanner(_queryCheck!);
+                        final h = hits[i - 1];
+                        final label = _checks[h.name]?.label;
                         return ListTile(
                           title: Text(h.name, maxLines: 2, overflow: TextOverflow.ellipsis),
-                          subtitle: Text('${fmtBytes(h.size)} · ${h.seeds} seeds · ${h.site}'),
+                          subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text('${fmtBytes(h.size)} · ${h.seeds} seeds · ${h.site}'),
+                            if (label != null)
+                              Text(label, style: TextStyle(color: cs.tertiary, fontWeight: FontWeight.w600)),
+                          ]),
                           trailing: Icon(Icons.download_rounded, color: h.seeds > 0 ? cs.primary : cs.outline),
                           onTap: () => _get(h),
                         );
@@ -260,32 +294,49 @@ class _OnServer extends StatelessWidget {
   final String name;
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<({List<LibraryMatch> albums, int songs})>(
+  Widget build(BuildContext context) => FutureBuilder<LibraryCheck>(
         future: Api.I.libraryCheck(name),
-        builder: (c, s) {
-          final r = s.data;
-          if (r == null || r.albums.isEmpty) return const SizedBox();
-          final cs = Theme.of(context).colorScheme;
-          final yours = r.albums.where((a) => a.yours).toList();
-          final a = r.albums.first;
-          return Container(
-            margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: cs.tertiaryContainer, borderRadius: BorderRadius.circular(12)),
-            child: Row(children: [
-              Icon(Icons.inventory_2_outlined, color: cs.onTertiaryContainer),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  yours.isNotEmpty
-                      ? 'Already in your library: "${yours.first.album}" by ${yours.first.artist} (${yours.first.songs} songs). '
-                          'Those songs are not copied again.'
-                      : 'Already on the server: "${a.album}" by ${a.artist} (${a.songs} songs, in someone else\'s library).',
-                  style: TextStyle(color: cs.onTertiaryContainer),
-                ),
-              ),
-            ]),
-          );
-        },
+        builder: (c, s) => s.data == null || s.data!.empty ? const SizedBox() : _OnServerBanner(s.data!, torrent: true),
       );
+}
+
+/// "Already on the server" box: albums that match, else the artist's songs.
+class _OnServerBanner extends StatelessWidget {
+  const _OnServerBanner(this.r, {this.torrent = false});
+  final LibraryCheck r;
+  final bool torrent;
+
+  @override
+  Widget build(BuildContext context) {
+    if (r.empty) return const SizedBox();
+    final cs = Theme.of(context).colorScheme;
+    final lines = <String>[
+      for (final a in r.albums.take(3))
+        a.yours > 0
+            ? '"${a.album}" by ${a.artist}: ${a.yours} of ${a.songs} songs in your library'
+            : '"${a.album}" by ${a.artist}: ${a.songs} songs on the server',
+      if (r.albums.isEmpty && r.artist != null)
+        r.artistYours > 0
+            ? '${r.artist}: ${r.artistYours} songs in your library, ${r.artistSongs} on the server'
+            : '${r.artist}: ${r.artistSongs} songs on the server',
+    ];
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: cs.tertiaryContainer, borderRadius: BorderRadius.circular(12)),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Icon(Icons.inventory_2_outlined, color: cs.onTertiaryContainer),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Already on the server', style: TextStyle(color: cs.onTertiaryContainer, fontWeight: FontWeight.w700)),
+            for (final l in lines) Text(l, style: TextStyle(color: cs.onTertiaryContainer)),
+            if (torrent)
+              Text('Songs already in your library are not copied again.',
+                  style: TextStyle(color: cs.onTertiaryContainer, fontSize: 12)),
+          ]),
+        ),
+      ]),
+    );
+  }
 }

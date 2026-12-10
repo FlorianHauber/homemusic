@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -260,31 +262,12 @@ class _SyncedPlaylistsPageState extends State<SyncedPlaylistsPage> {
   }
 
   Future<void> _add([String? url]) async {
-    final l = TextEditingController(text: url ?? '');
-    final n = TextEditingController();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('Add playlist'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(
-              controller: l,
-              autofocus: url == null,
-              decoration: const InputDecoration(labelText: 'Playlist link', hintText: 'Spotify or YouTube playlist link')),
-          const SizedBox(height: 8),
-          TextField(controller: n, decoration: const InputDecoration(labelText: 'Name (optional)')),
-        ]),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Add')),
-        ],
-      ),
-    );
-    if (ok != true || l.text.trim().isEmpty) return;
+    final r = await showDialog<(String, String)>(context: context, builder: (_) => _AddPlaylistDialog(url: url));
+    if (r == null || r.$1.isEmpty) return;
     try {
-      final name = await Api.I.addSyncedPlaylist(l.text.trim(), n.text.trim());
+      final name = await Api.I.addSyncedPlaylist(r.$1, r.$2);
       if (mounted) {
-        toast(context, 'Added "$name". Songs the server has already are reused; the rest appear within a few minutes.');
+        toast(context, 'Added "$name". Songs the server has are copied, the rest download within a few minutes.');
         setState(() => _k = UniqueKey());
       }
     } catch (e) {
@@ -333,6 +316,111 @@ class _SyncedPlaylistsPageState extends State<SyncedPlaylistsPage> {
                 ),
         ),
       );
+}
+
+/// Link + name, and before adding: how many songs the server has already
+/// (copied into the playlist) and how many would be downloaded.
+class _AddPlaylistDialog extends StatefulWidget {
+  const _AddPlaylistDialog({this.url});
+  final String? url;
+  @override
+  State<_AddPlaylistDialog> createState() => _AddPlaylistDialogState();
+}
+
+class _AddPlaylistDialogState extends State<_AddPlaylistDialog> {
+  late final _l = TextEditingController(text: widget.url ?? '');
+  final _n = TextEditingController();
+  Timer? _t;
+  String _checked = '';
+  PlaylistCheck? _r;
+  String? _err;
+  bool _busy = false;
+
+  static final _link = RegExp(r'open\.spotify\.com/\S*playlist/|youtube\.com/\S*[?&]list=|youtube\.com/watch_videos|youtu\.be/\S*[?&]list=');
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.url != null) _check();
+  }
+
+  @override
+  void dispose() {
+    _t?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _check() async {
+    final url = _l.text.trim();
+    if (url == _checked) return;
+    _checked = url;
+    if (!_link.hasMatch(url)) {
+      setState(() {
+        _r = null;
+        _err = null;
+      });
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _err = null;
+      _r = null;
+    });
+    try {
+      final r = await Api.I.playlistCheck(url);
+      if (mounted && _checked == url) setState(() => _r = r);
+    } catch (e) {
+      if (mounted && _checked == url) setState(() => _err = '$e');
+    } finally {
+      if (mounted && _checked == url) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final r = _r;
+    return AlertDialog(
+      title: const Text('Add playlist'),
+      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        TextField(
+            controller: _l,
+            autofocus: widget.url == null,
+            decoration: const InputDecoration(labelText: 'Playlist link', hintText: 'Spotify or YouTube playlist link'),
+            onChanged: (_) {
+              _t?.cancel();
+              _t = Timer(const Duration(milliseconds: 500), _check);
+            }),
+        const SizedBox(height: 8),
+        TextField(controller: _n, decoration: const InputDecoration(labelText: 'Name (optional)')),
+        const SizedBox(height: 16),
+        if (_busy)
+          const Row(children: [
+            SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+            SizedBox(width: 10),
+            Text('Checking which songs the server has…'),
+          ])
+        else if (_err != null)
+          Text(_err!, style: TextStyle(color: cs.error))
+        else if (r != null) ...[
+          Text('${r.tracks} songs', style: const TextStyle(fontWeight: FontWeight.w700)),
+          Text('${r.onServer} on the server already: copied, not downloaded'
+              '${r.yours > 0 ? ' (${r.yours} in your library)' : ''}'),
+          Text('${r.download} to download'),
+          if (r.examples.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text('New: ${r.examples.join(', ')}${r.download > r.examples.length ? ', …' : ''}',
+                  maxLines: 3, overflow: TextOverflow.ellipsis, style: TextStyle(color: cs.outline, fontSize: 12)),
+            ),
+        ],
+      ]),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(context, (_l.text.trim(), _n.text.trim())), child: const Text('Add')),
+      ],
+    );
+  }
 }
 
 // ============================================================== login

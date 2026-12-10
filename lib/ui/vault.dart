@@ -9,6 +9,7 @@ import 'package:media_kit_video/media_kit_video.dart' as mkv;
 
 import '../audio/player.dart';
 import '../core/api.dart';
+import '../core/media_pick.dart';
 import '../core/models.dart';
 import 'common.dart';
 
@@ -223,26 +224,25 @@ class VaultPage extends StatefulWidget {
   State<VaultPage> createState() => _VaultPageState();
 }
 
-class _Upload {
-  _Upload(this.name, this.total);
-  final String name;
-  final int total;
-  int sent = 0;
-  String? error;
-}
-
+/// Plain scroller: photos and videos edge to edge, newest first, no captions or
+/// names. The video most on screen plays (muted until the speaker is tapped).
 class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
   final _items = <VaultItem>[];
-  int _total = 0;
+  int _pending = 0, _failed = 0;
   bool _loading = false, _done = false;
   String? _err;
   final _pool = _Pool();
   final _keys = <String, GlobalKey>{};
   final _listKey = GlobalKey();
   String? _active;
+  String _sig = '';
   bool _scheduled = false;
-  final _uploads = <_Upload>[];
   Timer? _poll;
+
+  // upload queue
+  int _upTotal = 0, _upDone = 0, _upBytes = 0, _upSent = 0, _upDup = 0;
+  final _upErrors = <String>[];
+  bool _uploading = false;
 
   String get _vt => widget.token;
 
@@ -263,30 +263,45 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
-    // leaving the app locks the space again
-    if ((s == AppLifecycleState.paused || s == AppLifecycleState.hidden) && mounted) _lock();
+    // leaving the app locks the space again (not while an upload runs)
+    if ((s == AppLifecycleState.paused || s == AppLifecycleState.hidden) && mounted && !_uploading) _lock();
+  }
+
+  /// Close the space and anything opened from it (viewer, settings).
+  void _lock() {
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isActive) return;
+    _pool.pauseAll();
+    final nav = Navigator.of(context);
+    nav.popUntil((r) => r == route);
+    nav.pop();
+  }
+
+  void _take(List<VaultItem> got, {required bool reset}) {
+    if (reset) _items.clear();
+    final have = _items.map((e) => e.id).toSet();
+    _items.addAll(got.where((e) => e.ready && !have.contains(e.id)));
   }
 
   Future<void> _load({bool reset = false}) async {
     if (_loading || (_done && !reset)) return;
     setState(() => _loading = true);
     try {
-      final r = await Api.I.vaultFeed(_vt, offset: reset ? 0 : _items.length);
+      final r = await Api.I.vaultFeed(_vt, offset: reset ? 0 : _items.length + _pending + _failed, limit: 30);
       if (!mounted) return;
       setState(() {
-        if (reset) _items.clear();
-        final have = _items.map((e) => e.id).toSet();
-        _items.addAll(r.items.where((e) => !have.contains(e.id)));
-        _total = r.total;
-        _done = _items.length >= r.total;
+        if (reset) {
+          _pending = r.items.where((e) => e.status == 'processing').length;
+          _failed = r.items.where((e) => e.status == 'failed').length;
+        }
+        _take(r.items, reset: reset);
+        _done = r.items.length < 30;
         _err = null;
       });
       _schedulePick();
       _precache();
       _poll?.cancel();
-      if (_items.any((e) => e.status == 'processing')) {
-        _poll = Timer(const Duration(seconds: 5), _refreshProcessing);
-      }
+      if (_pending > 0) _poll = Timer(const Duration(seconds: 5), () => _load(reset: true));
     } on ApiError catch (e) {
       if (!mounted) return;
       if (e.code == 401 || e.code == 404) {
@@ -301,24 +316,9 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _refreshProcessing() async {
-    try {
-      final r = await Api.I.vaultFeed(_vt, limit: max(20, _items.length));
-      if (!mounted) return;
-      setState(() {
-        _items
-          ..clear()
-          ..addAll(r.items);
-        _total = r.total;
-      });
-      _schedulePick();
-      if (_items.any((e) => e.status == 'processing')) _poll = Timer(const Duration(seconds: 5), _refreshProcessing);
-    } catch (_) {}
-  }
-
   void _precache() {
     for (final it in _items.take(12)) {
-      if (it.ready) precacheImage(NetworkImage(Api.I.vaultThumbUrl(_vt, it.id)), context).ignore();
+      precacheImage(NetworkImage(Api.I.vaultThumbUrl(_vt, it.id)), context).ignore();
     }
   }
 
@@ -341,8 +341,9 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
     var bestIdx = -1;
     for (var i = 0; i < _items.length; i++) {
       final it = _items[i];
+      if (!it.isVideo) continue;
       final box = _keys[it.id]?.currentContext?.findRenderObject() as RenderBox?;
-      if (box == null || !box.attached || !box.hasSize || !it.isVideo || !it.ready) continue;
+      if (box == null || !box.attached || !box.hasSize) continue;
       final r = box.localToGlobal(Offset.zero) & box.size;
       final vis = r.intersect(view);
       if (vis.height <= 0) continue;
@@ -353,10 +354,10 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
         bestIdx = i;
       }
     }
-    // the next video in the feed gets opened (paused) so it starts instantly
+    // the next video is opened (paused) so its start is buffered when it scrolls in
     String? next;
     for (var i = bestIdx + 1; bestIdx >= 0 && i < _items.length; i++) {
-      if (_items[i].isVideo && _items[i].ready) {
+      if (_items[i].isVideo) {
         next = _items[i].id;
         break;
       }
@@ -372,73 +373,135 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
     }
   }
 
-  String _sig = '';
-
-  /// Close the space and anything opened from it (viewer, settings).
-  void _lock() {
-    final route = ModalRoute.of(context);
-    if (route == null || !route.isActive) return;
-    _pool.pauseAll();
-    final nav = Navigator.of(context);
-    nav.popUntil((r) => r == route);
-    nav.pop();
-  }
-
   void _toggleMute() {
     final m = !_pool.muted;
     if (!m) Player.I.pause();
     setState(() => _pool.setMuted(m));
   }
 
-  // ----- upload: 16 MB chunks (Cloudflare refuses requests over 100 MB), resumable
-  Future<void> _upload() async {
-    final files = await FilePicker.pickFiles(type: FileType.media);
-    if (files.isEmpty || !mounted) return;
-    final caption = await promptText(context, files.length == 1 ? 'Caption' : 'Caption for ${files.length} posts', 'Optional',
-        ok: 'Post');
-    if (caption == null) return;
-    for (final f in files) {
-      final u = _Upload(f.name, await f.length() ?? 0);
-      setState(() => _uploads.add(u));
+  // ----- upload: files or a whole folder, 16 MB chunks (Cloudflare refuses requests
+  // over 100 MB), resumable; the server skips files it has already
+  Future<void> _pickUpload() async {
+    final what = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (c) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Photos and videos'),
+              onTap: () => Navigator.pop(c, 'files')),
+          ListTile(
+              leading: const Icon(Icons.folder_outlined),
+              title: const Text('Whole folder'),
+              subtitle: const Text('Every photo and video in it, subfolders too'),
+              onTap: () => Navigator.pop(c, 'folder')),
+        ]),
+      ),
+    );
+    if (what == null) return;
+    List<PickedMedia>? files;
+    try {
+      if (what == 'folder') {
+        files = await pickMediaFolder();
+      } else {
+        files = [
+          for (final f in await FilePicker.pickFiles(type: FileType.media)) PickedMedia(f.xFile, f.name, await f.length() ?? 0)
+        ];
+      }
+    } catch (e) {
+      if (mounted) toast(context, '$e');
+      return;
+    }
+    if (files == null || !mounted) return;
+    if (files.isEmpty) {
+      toast(context, 'No photos or videos found');
+      return;
+    }
+    _uploadAll(files);
+  }
+
+  Future<void> _uploadAll(List<PickedMedia> files) async {
+    setState(() {
+      if (!_uploading) {
+        _upTotal = _upDone = _upBytes = _upSent = _upDup = 0;
+        _upErrors.clear();
+      }
+      _upTotal += files.length;
+      _upBytes += files.fold(0, (a, f) => a + f.size);
+    });
+    if (_uploading) {
+      _queue.addAll(files);
+      return;
+    }
+    _uploading = true;
+    _queue.addAll(files);
+    var lastReload = DateTime.now();
+    while (_queue.isNotEmpty && mounted) {
+      final f = _queue.removeAt(0);
       try {
-        await _send(f, u, caption.trim());
-        if (mounted) setState(() => _uploads.remove(u));
+        if (await _send(f)) _upDup++;
       } catch (e) {
-        if (mounted) setState(() => u.error = '$e');
+        _upErrors.add('${f.name}: $e');
+      }
+      if (!mounted) break;
+      setState(() => _upDone++);
+      if (DateTime.now().difference(lastReload).inSeconds > 15) {
+        lastReload = DateTime.now();
+        _load(reset: true);
       }
     }
+    _uploading = false;
+    if (!mounted) return;
+    setState(() {});
+    if (_upErrors.isNotEmpty) toast(context, '${_upErrors.length} files failed: ${_upErrors.first}');
     _load(reset: true);
   }
 
-  Future<void> _send(PlatformFile f, _Upload u, String caption) async {
+  final _queue = <PickedMedia>[];
+
+  /// Uploads one file. Returns true when the server had it already.
+  Future<bool> _send(PickedMedia f) async {
     const chunk = 16 << 20;
     final r = Random.secure();
     final id = List.generate(16, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
     var offset = 0, fails = 0;
     while (true) {
-      final end = min(offset + chunk, u.total);
+      final end = min(offset + chunk, f.size);
       final b = BytesBuilder(copy: false);
-      await for (final c in f.xFile.openRead(offset, end)) {
+      await for (final c in f.file.openRead(offset, end)) {
         b.add(c);
       }
-      final done = end >= u.total;
+      final done = end >= f.size;
       try {
-        final got = await Api.I.vaultUploadChunk(_vt, id, offset, b.takeBytes(), done: done, name: f.name, caption: caption);
+        final res = await Api.I.vaultUploadChunk(_vt, id, offset, b.takeBytes(), done: done, name: f.name);
         fails = 0;
-        if (done && got >= offset) return;
-        offset = got;
+        if (mounted) setState(() => _upSent += end - offset);
+        if (done && res.size >= offset) return res.duplicate;
+        offset = res.size;
       } on ApiError catch (e) {
         if (e.code == 413 || e.code == 400 || ++fails > 4) rethrow;
         await Future.delayed(Duration(seconds: 2 * fails));
       } on TimeoutException {
         if (++fails > 4) rethrow;
       }
-      if (mounted) setState(() => u.sent = offset);
     }
   }
 
-  Future<void> _delete(VaultItem it) async {
-    if (!await confirm(context, 'Delete post?', 'It is removed from the server for everyone.', ok: 'Delete')) return;
+  Future<void> _menu(VaultItem it) async {
+    if (!it.canDelete) return;
+    final del = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      builder: (c) => SafeArea(
+        child: ListTile(
+            leading: const Icon(Icons.delete_outline_rounded),
+            title: const Text('Delete'),
+            subtitle: const Text('Removes it from the server for everyone'),
+            onTap: () => Navigator.pop(c, true)),
+      ),
+    );
+    if (del != true) return;
     try {
       await Api.I.vaultDelete(_vt, it.id);
       if (mounted) setState(() => _items.removeWhere((e) => e.id == it.id));
@@ -448,24 +511,54 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
     }
   }
 
-  void _open(VaultItem it) {
+  void _open(int index) {
     _pool.pauseAll();
     Navigator.of(context)
-        .push(MaterialPageRoute(builder: (_) => _Viewer(vt: _vt, item: it)))
+        .push(MaterialPageRoute(builder: (_) => _Viewer(vt: _vt, items: _items, index: index)))
         .then((_) => mounted ? _schedulePick() : null);
+  }
+
+  Widget _status(ColorScheme cs) {
+    final lines = <String>[
+      if (_uploading)
+        'Uploading ${_upDone + 1} of $_upTotal · ${_upBytes > 0 ? (100 * _upSent / _upBytes).clamp(0, 100).round() : 0} %'
+      else if (_upTotal > 0 && (_upDup > 0 || _upErrors.isNotEmpty))
+        'Uploaded ${_upTotal - _upErrors.length - _upDup}${_upDup > 0 ? ', $_upDup were here already' : ''}'
+            '${_upErrors.isNotEmpty ? ', ${_upErrors.length} failed' : ''}',
+      if (_pending > 0) 'Preparing $_pending for smooth playback…',
+      if (_failed > 0) '$_failed could not be read',
+    ];
+    if (lines.isEmpty) return const SizedBox();
+    return Material(
+      color: cs.surfaceContainerHigh,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (final l in lines) Text(l, style: const TextStyle(fontSize: 13)),
+          if (_uploading)
+            Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: LinearProgressIndicator(value: _upBytes > 0 ? (_upSent / _upBytes).clamp(0.0, 1.0) : null)),
+        ]),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
+      backgroundColor: Colors.black,
       appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
         title: const Text('Space', style: TextStyle(fontWeight: FontWeight.w700)),
         actions: [
           IconButton(
               tooltip: _pool.muted ? 'Sound on' : 'Sound off',
               icon: Icon(_pool.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded),
               onPressed: _toggleMute),
+          IconButton(tooltip: 'Upload', icon: const Icon(Icons.add_photo_alternate_outlined), onPressed: _pickUpload),
           if (widget.owner)
             IconButton(
                 tooltip: 'Members and unlock',
@@ -477,63 +570,51 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
           IconButton(tooltip: 'Lock', icon: const Icon(Icons.lock_outline_rounded), onPressed: _lock),
         ],
       ),
-      floatingActionButton: FloatingActionButton(onPressed: _upload, tooltip: 'Post', child: const Icon(Icons.add_rounded)),
       body: Column(children: [
-        for (final u in _uploads)
-          ListTile(
-            dense: true,
-            leading: u.error != null
-                ? Icon(Icons.error_outline_rounded, color: cs.error)
-                : SizedBox(
-                    width: 22,
-                    height: 22,
-                    child: CircularProgressIndicator(strokeWidth: 2.5, value: u.total > 0 ? u.sent / u.total : null)),
-            title: Text(u.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(u.error ?? 'Uploading ${fmtBytes(u.sent)} of ${fmtBytes(u.total)}'),
-            trailing: u.error != null
-                ? IconButton(icon: const Icon(Icons.close_rounded), onPressed: () => setState(() => _uploads.remove(u)))
-                : null,
-          ),
+        _status(cs),
         Expanded(
           child: _items.isEmpty
               ? (_loading
                   ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-                  : EmptyState(_err ?? 'Nothing here yet.\nTap + to post a video or photo.', icon: Icons.lock_open_rounded))
+                  : Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(32),
+                        child: Text(_err ?? 'Nothing here yet.\nTap the photo button to upload photos, videos or a folder.',
+                            textAlign: TextAlign.center, style: const TextStyle(color: Colors.white70)),
+                      ),
+                    ))
               : NotificationListener<ScrollNotification>(
                   onNotification: (n) {
                     _schedulePick();
-                    if (n.metrics.pixels > n.metrics.maxScrollExtent - 1200) _load();
+                    if (n.metrics.pixels > n.metrics.maxScrollExtent - 2000) _load();
                     return false;
                   },
                   child: RefreshIndicator(
                     onRefresh: () => _load(reset: true),
                     child: ListView.builder(
                       key: _listKey,
-                      padding: const EdgeInsets.only(bottom: 96),
-                      // build ahead so thumbnails are decoded before they scroll in
-                      cacheExtent: 1500,
-                      itemCount: _items.length + 1,
+                      // build ahead so pictures are decoded before they scroll in
+                      // ignore: deprecated_member_use
+                      cacheExtent: 2000,
+                      itemCount: _items.length + (_done ? 0 : 1),
                       itemBuilder: (c, i) {
                         if (i == _items.length) {
-                          return Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Center(
-                                child: _done
-                                    ? Text('$_total posts', style: TextStyle(color: cs.outline))
-                                    : const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))),
+                          return const Padding(
+                            padding: EdgeInsets.all(24),
+                            child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))),
                           );
                         }
                         final it = _items[i];
-                        return _PostCard(
+                        return _MediaTile(
                           key: _keys.putIfAbsent(it.id, GlobalKey.new),
                           vt: _vt,
                           item: it,
                           player: _pool.peek(it.id),
                           active: it.id == _active,
                           muted: _pool.muted,
-                          onTap: () => _open(it),
+                          onTap: () => _open(i),
+                          onLongPress: () => _menu(it),
                           onMute: _toggleMute,
-                          onDelete: it.canDelete ? () => _delete(it) : null,
                         );
                       },
                     ),
@@ -545,20 +626,10 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
   }
 }
 
-String _ago(int created) {
-  final s = DateTime.now().millisecondsSinceEpoch ~/ 1000 - created;
-  if (s < 60) return 'just now';
-  if (s < 3600) return '${s ~/ 60} min ago';
-  if (s < 86400) return '${s ~/ 3600} h ago';
-  if (s < 86400 * 30) return '${s ~/ 86400} d ago';
-  final d = DateTime.fromMillisecondsSinceEpoch(created * 1000);
-  return '${d.day}.${d.month}.${d.year}';
-}
-
-/// One post: caption, the picture or video at its own aspect ratio (space is
-/// reserved before anything loads, so the feed never jumps), time.
-class _PostCard extends StatelessWidget {
-  const _PostCard({
+/// One photo or video at its own aspect ratio (space reserved before it loads, so
+/// the list never jumps), at most 85 % of the screen height, 2 px apart.
+class _MediaTile extends StatelessWidget {
+  const _MediaTile({
     super.key,
     required this.vt,
     required this.item,
@@ -566,116 +637,61 @@ class _PostCard extends StatelessWidget {
     required this.active,
     required this.muted,
     required this.onTap,
+    required this.onLongPress,
     required this.onMute,
-    this.onDelete,
   });
   final String vt;
   final VaultItem item;
   final (mk.Player, mkv.VideoController)? player;
   final bool active, muted;
-  final VoidCallback onTap, onMute;
-  final VoidCallback? onDelete;
+  final VoidCallback onTap, onLongPress, onMute;
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final w = MediaQuery.sizeOf(context).width;
-    final maxH = MediaQuery.sizeOf(context).height * 0.72;
-    // tall videos are letterboxed at 72 % of the screen height
-    final aspect = max(item.aspect, min(w, 720.0) / maxH);
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 720),
-        child: Card(
-          margin: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-          clipBehavior: Clip.antiAlias,
-          elevation: 0,
-          color: cs.surfaceContainerLow,
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 8, 4, 8),
-              child: Row(children: [
-                Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    if (item.caption.isNotEmpty)
-                      Text(item.caption, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                    Text(
-                        '${_ago(item.created)}${item.kind == 'video' && item.dur > 0 ? ' · ${fmtDuration(item.dur.round())}' : ''}',
-                        style: TextStyle(color: cs.outline, fontSize: 12)),
-                  ]),
-                ),
-                if (onDelete != null)
-                  PopupMenuButton<int>(
-                    icon: Icon(Icons.more_vert_rounded, color: cs.outline),
-                    itemBuilder: (_) => const [PopupMenuItem(value: 1, child: Text('Delete'))],
-                    onSelected: (_) => onDelete!(),
+    final size = MediaQuery.sizeOf(context);
+    final w = min(size.width, 900.0);
+    final aspect = max(item.aspect, w / (size.height * 0.85));
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: Center(
+        child: SizedBox(
+          width: w,
+          child: GestureDetector(
+            onTap: onTap,
+            onLongPress: onLongPress,
+            child: AspectRatio(
+              aspectRatio: aspect,
+              child: Stack(fit: StackFit.expand, children: [
+                Image.network(Api.I.vaultThumbUrl(vt, item.id),
+                    fit: BoxFit.contain, gaplessPlayback: true, errorBuilder: (_, _, _) => const SizedBox()),
+                if (item.kind == 'image')
+                  Image.network(Api.I.vaultFileUrl(vt, item.id),
+                      fit: BoxFit.contain,
+                      gaplessPlayback: true,
+                      frameBuilder: (_, child, frame, sync) =>
+                          AnimatedOpacity(opacity: frame == null ? 0 : 1, duration: const Duration(milliseconds: 150), child: child),
+                      errorBuilder: (_, _, _) => const SizedBox()),
+                if (item.isVideo && player != null) _InlineVideo(player: player!, active: active),
+                if (item.kind == 'video')
+                  Positioned(
+                    right: 8,
+                    bottom: 8,
+                    child: GestureDetector(
+                      onTap: onMute,
+                      child: Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: const BoxDecoration(color: Colors.black45, shape: BoxShape.circle),
+                        child: Icon(muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, color: Colors.white, size: 18),
+                      ),
+                    ),
                   ),
               ]),
             ),
-            if (!item.ready)
-              Container(
-                height: 160,
-                color: cs.surfaceContainerHighest,
-                alignment: Alignment.center,
-                child: item.status == 'failed'
-                    ? Text('Could not process this file${item.error != null ? '\n${item.error}' : ''}',
-                        textAlign: TextAlign.center, style: TextStyle(color: cs.error))
-                    : const Column(mainAxisSize: MainAxisSize.min, children: [
-                        SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)),
-                        SizedBox(height: 8),
-                        Text('Processing (only you see this)'),
-                      ]),
-              )
-            else
-              GestureDetector(
-                onTap: onTap,
-                child: AspectRatio(
-                  aspectRatio: aspect,
-                  child: Container(
-                    color: Colors.black,
-                    child: Stack(fit: StackFit.expand, children: [
-                      Image.network(Api.I.vaultThumbUrl(vt, item.id),
-                          fit: BoxFit.contain, gaplessPlayback: true, errorBuilder: (_, _, _) => const SizedBox()),
-                      if (item.kind == 'image')
-                        Image.network(Api.I.vaultFileUrl(vt, item.id),
-                            fit: BoxFit.contain,
-                            gaplessPlayback: true,
-                            frameBuilder: (_, child, frame, sync) => AnimatedOpacity(
-                                opacity: frame == null ? 0 : 1, duration: const Duration(milliseconds: 150), child: child),
-                            errorBuilder: (_, _, _) => const SizedBox()),
-                      if (item.isVideo && player != null) _InlineVideo(player: player!, active: active),
-                      if (item.isVideo)
-                        Positioned(
-                          right: 8,
-                          bottom: 8,
-                          child: item.kind == 'gif'
-                              ? const _Pill(child: Text('GIF', style: TextStyle(color: Colors.white, fontSize: 11)))
-                              : GestureDetector(
-                                  onTap: onMute,
-                                  child: _Pill(
-                                      child: Icon(muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                                          color: Colors.white, size: 18))),
-                        ),
-                    ]),
-                  ),
-                ),
-              ),
-          ]),
+          ),
         ),
       ),
     );
   }
-}
-
-class _Pill extends StatelessWidget {
-  const _Pill({required this.child});
-  final Widget child;
-  @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-        decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(14)),
-        child: child,
-      );
 }
 
 /// The video over its thumbnail; the thumbnail stays until the first frame is drawn.
@@ -746,14 +762,43 @@ class _InlineVideoState extends State<_InlineVideo> {
 
 // ============================================================== full screen
 class _Viewer extends StatefulWidget {
-  const _Viewer({required this.vt, required this.item});
+  const _Viewer({required this.vt, required this.items, required this.index});
   final String vt;
-  final VaultItem item;
+  final List<VaultItem> items;
+  final int index;
   @override
   State<_Viewer> createState() => _ViewerState();
 }
 
+/// Full screen, swipe sideways to the next photo or video.
 class _ViewerState extends State<_Viewer> {
+  late final _pc = PageController(initialPage: widget.index);
+  late int _page = widget.index;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        backgroundColor: Colors.black,
+        extendBodyBehindAppBar: true,
+        appBar: AppBar(backgroundColor: Colors.transparent, foregroundColor: Colors.white),
+        body: PageView.builder(
+          controller: _pc,
+          itemCount: widget.items.length,
+          onPageChanged: (i) => setState(() => _page = i),
+          itemBuilder: (_, i) => _ViewerPage(vt: widget.vt, item: widget.items[i], current: i == _page),
+        ),
+      );
+}
+
+class _ViewerPage extends StatefulWidget {
+  const _ViewerPage({required this.vt, required this.item, required this.current});
+  final String vt;
+  final VaultItem item;
+  final bool current;
+  @override
+  State<_ViewerPage> createState() => _ViewerPageState();
+}
+
+class _ViewerPageState extends State<_ViewerPage> {
   mk.Player? _p;
   mkv.VideoController? _c;
 
@@ -761,11 +806,24 @@ class _ViewerState extends State<_Viewer> {
   void initState() {
     super.initState();
     if (widget.item.isVideo) {
-      Player.I.pause();
       _p = mk.Player(configuration: const mk.PlayerConfiguration(bufferSize: 32 << 20, title: 'homemusic'));
       _c = mkv.VideoController(_p!);
       _p!.setPlaylistMode(mk.PlaylistMode.single);
-      _p!.open(mk.Media(Api.I.vaultFileUrl(widget.vt, widget.item.id)));
+      _p!.open(mk.Media(Api.I.vaultFileUrl(widget.vt, widget.item.id)), play: widget.current);
+      if (widget.current) Player.I.pause();
+    }
+  }
+
+  @override
+  void didUpdateWidget(_ViewerPage old) {
+    super.didUpdateWidget(old);
+    if (old.current != widget.current && _p != null) {
+      if (widget.current) {
+        Player.I.pause();
+        _p!.play();
+      } else {
+        _p!.pause();
+      }
     }
   }
 
@@ -776,17 +834,12 @@ class _ViewerState extends State<_Viewer> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        backgroundColor: Colors.black,
-        appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white, title: Text(widget.item.caption)),
-        body: _c != null
-            ? mkv.Video(controller: _c!)
-            : InteractiveViewer(
-                maxScale: 6,
-                child: Center(
-                    child: Image.network(Api.I.vaultFileUrl(widget.vt, widget.item.id),
-                        fit: BoxFit.contain, gaplessPlayback: true))),
-      );
+  Widget build(BuildContext context) => _c != null
+      ? mkv.Video(controller: _c!)
+      : InteractiveViewer(
+          maxScale: 6,
+          child: Center(
+              child: Image.network(Api.I.vaultFileUrl(widget.vt, widget.item.id), fit: BoxFit.contain, gaplessPlayback: true)));
 }
 
 // ============================================================== settings (owner)

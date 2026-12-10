@@ -265,13 +265,19 @@ class Api {
   }
 
   // ---- songs already on the server, song details
-  Future<({List<LibraryMatch> albums, int songs})> libraryCheck(String q) async {
-    final j = await apiPost('/api/library/check', {'q': q}) as Map;
-    return (
-      albums: [for (final a in j['albums'] as List? ?? []) LibraryMatch.fromJson(a as Map)],
-      songs: (j['songs'] as num? ?? 0).toInt(),
-    );
+  /// What of a torrent (by its name) or a search text is on the server already.
+  Future<LibraryCheck> libraryCheck(String q) async => LibraryCheck.fromJson(await apiPost('/api/library/check', {'q': q}) as Map);
+
+  /// [libraryCheck] for many torrent names in one request.
+  Future<List<LibraryCheck>> libraryCheckMany(List<String> names) async {
+    final j = await apiPost('/api/library/check', {'names': names}) as Map;
+    return [for (final r in j['results'] as List? ?? []) LibraryCheck.fromJson(r as Map)];
   }
+
+  /// What syncing a Spotify / YouTube playlist would download.
+  Future<PlaylistCheck> playlistCheck(String url) async =>
+      PlaylistCheck.fromJson(await _json(_c.post(api('/api/playlists/check'),
+          body: jsonEncode({'url': url}), headers: {'Content-Type': 'application/json'}), const Duration(seconds: 90)) as Map);
 
   Future<SongInfo> songInfo(String id) async =>
       SongInfo.fromJson(await apiGet('/api/songinfo/${Uri.encodeComponent(id)}') as Map);
@@ -301,8 +307,9 @@ class Api {
   String vaultThumbUrl(String vt, String id) => api('/api/vault/thumb/$id', {'vt': vt}).toString();
   Future<void> vaultDelete(String vt, String id) => _json(_c.delete(api('/api/vault/item/$id', {'vt': vt})));
 
-  /// One chunk of an upload. Returns the size the server has (on an offset mismatch too).
-  Future<int> vaultUploadChunk(String vt, String id, int offset, List<int> bytes,
+  /// One chunk of an upload. Returns the size the server has (on an offset mismatch too)
+  /// and whether the finished file was on the server already.
+  Future<({int size, bool duplicate})> vaultUploadChunk(String vt, String id, int offset, List<int> bytes,
       {bool done = false, String name = '', String caption = ''}) async {
     final r = await _c
         .post(
@@ -321,11 +328,14 @@ class Api {
     try {
       j = jsonDecode(utf8.decode(r.bodyBytes));
     } catch (_) {}
-    if (r.statusCode == 409 && j is Map && j['size'] is num) return (j['size'] as num).toInt();
+    if (r.statusCode == 409 && j is Map && j['size'] is num) return (size: (j['size'] as num).toInt(), duplicate: false);
     if (r.statusCode >= 400) {
       throw ApiError(j is Map && j['error'] != null ? '${j['error']}' : 'Upload failed (${r.statusCode})', r.statusCode);
     }
-    return j is Map && j['size'] is num ? (j['size'] as num).toInt() : offset + bytes.length;
+    return (
+      size: j is Map && j['size'] is num ? (j['size'] as num).toInt() : offset + bytes.length,
+      duplicate: j is Map && j['duplicate'] == true,
+    );
   }
 
   Future<Map> vaultSettings(String vt) async => await apiGet('/api/vault/settings', {'vt': vt}) as Map;

@@ -155,13 +155,47 @@ class SongInfo {
       _str(j['added']));
 }
 
-/// Albums of a torrent that are on the server already.
+/// An album of a torrent that is on the server already. yours: songs of it in your library.
 class LibraryMatch {
   final String artist, album;
-  final int songs;
-  final bool yours;
+  final int songs, yours;
   LibraryMatch(this.artist, this.album, this.songs, this.yours);
-  factory LibraryMatch.fromJson(Map j) => LibraryMatch('${j['artist']}', '${j['album']}', _int(j['songs']), j['yours'] == true);
+  factory LibraryMatch.fromJson(Map j) =>
+      LibraryMatch('${j['artist']}', '${j['album']}', _int(j['songs']), j['yours'] is bool ? (j['yours'] == true ? 1 : 0) : _int(j['yours']));
+}
+
+/// Server answer to "is this torrent / search on the server already?".
+class LibraryCheck {
+  final List<LibraryMatch> albums;
+  final String? artist;
+  final int artistSongs, artistYours, songs;
+  LibraryCheck(this.albums, this.artist, this.artistSongs, this.artistYours, this.songs);
+  factory LibraryCheck.fromJson(Map j) {
+    final a = j['artist'] as Map?;
+    return LibraryCheck([for (final x in j['albums'] as List? ?? []) LibraryMatch.fromJson(x as Map)], _str(a?['name']),
+        _int(a?['songs']), _int(a?['yours']), _int(j['songs']));
+  }
+  bool get empty => albums.isEmpty && artist == null;
+
+  /// Short line for a search result, null when nothing matches.
+  String? get label {
+    if (albums.isNotEmpty) {
+      final a = albums.first;
+      return a.yours > 0 ? 'In your library: ${a.yours} of ${a.songs} songs' : 'On the server: ${a.songs} songs of this album';
+    }
+    if (artist != null) return artistYours > 0 ? '$artistYours songs by $artist in your library' : '$artistSongs songs by $artist on the server';
+    return null;
+  }
+}
+
+/// What syncing a playlist would do: songs the server has (copied, not downloaded) and new ones.
+class PlaylistCheck {
+  final String source;
+  final int tracks, onServer, yours, download;
+  final List<String> examples;
+  PlaylistCheck(this.source, this.tracks, this.onServer, this.yours, this.download, this.examples);
+  factory PlaylistCheck.fromJson(Map j) => PlaylistCheck(_str(j['source']) ?? '', _int(j['tracks']), _int(j['onServer']),
+      _int(j['yours']), _int(j['download']), [for (final e in j['examples'] as List? ?? []) '$e']);
 }
 
 /// A post in the hidden space. There is no uploader field: the server keeps none.
