@@ -272,7 +272,7 @@ class _SyncedPlaylistsPageState extends State<SyncedPlaylistsPage> {
     try {
       final name = await Api.I.addSyncedPlaylist(l.text.trim(), n.text.trim());
       if (mounted) {
-        toast(context, 'Added "$name". Songs appear within a few minutes.');
+        toast(context, 'Added "$name". Songs the server has already are reused; the rest appear within a few minutes.');
         setState(() => _k = UniqueKey());
       }
     } catch (e) {
@@ -298,7 +298,8 @@ class _SyncedPlaylistsPageState extends State<SyncedPlaylistsPage> {
                       ListTile(
                         leading: Icon(p.url.contains('spotify') ? Icons.album_rounded : Icons.smart_display_outlined),
                         title: Text(p.name),
-                        subtitle: Text('${p.songs} songs${p.failed > 0 ? ' · ${p.failed} not found' : ''}'),
+                        subtitle: Text('${p.songs} songs${p.reused > 0 ? ' · ${p.reused} already on the server' : ''}'
+                            '${p.failed > 0 ? ' · ${p.failed} not found' : ''}'),
                         trailing: IconButton(
                           tooltip: 'Stop syncing',
                           icon: const Icon(Icons.sync_disabled_rounded),

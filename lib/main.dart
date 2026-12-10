@@ -18,6 +18,7 @@ import 'ui/browse.dart';
 import 'ui/common.dart';
 import 'ui/now_playing.dart';
 import 'ui/settings.dart';
+import 'ui/vault.dart';
 import 'ui/videos.dart';
 
 Future<void> main() async {
@@ -127,7 +128,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     Api.I.configure();
     Connect.I.start();
     Player.I.reloadSources().ignore();
-    Api.I.me().then((m) => mounted ? setState(() => _homie = m.homie) : null);
+    Api.I.me().then((m) {
+      VaultGate.member = m.vault;
+      if (mounted) setState(() => _homie = m.homie);
+    });
     Offline.I.syncKept();
     _syncT = Timer.periodic(const Duration(minutes: 30), (_) => Offline.I.syncKept());
     Updater.I.check();

@@ -2,6 +2,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../audio/player.dart';
 import '../core/api.dart';
@@ -347,6 +348,10 @@ Future<void> showSongMenu(BuildContext context, Song s) async {
                 title: const Text('Play on…'),
                 onTap: () => go(() => pickDeviceAndPlay(context, [s]))),
             ListTile(
+                leading: const Icon(Icons.info_outline_rounded),
+                title: const Text('Song info'),
+                onTap: () => go(() => showSongInfo(context, s))),
+            ListTile(
                 leading: const Icon(Icons.link_rounded),
                 title: const Text('Share link'),
                 onTap: () => go(() => shareLink(context, s.id, '${s.title} – ${s.artist}'))),
@@ -400,3 +405,89 @@ IconData deviceIcon(String platform) => switch (platform) {
       'web' => Icons.language_rounded,
       _ => Icons.computer_rounded,
     };
+
+/// Song details: tags from the library plus where the file came from (server song index).
+Future<void> showSongInfo(BuildContext context, Song s) => showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (c) => SafeArea(
+        child: FutureBuilder<(Song, SongInfo?)>(
+          future: () async {
+            final song = await Api.I.song(s.id).catchError((_) => s);
+            SongInfo? info;
+            try {
+              info = await Api.I.songInfo(s.id);
+            } catch (_) {}
+            return (song, info);
+          }(),
+          builder: (c, snap) {
+            if (!snap.hasData) {
+              return const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator(strokeWidth: 2)));
+            }
+            final (song, i) = snap.data!;
+            final cs = Theme.of(c).colorScheme;
+            final rows = <(String, String)>[
+              ('Title', song.title),
+              ('Artist', song.artist),
+              ('Album', song.album),
+              if (i != null && i.albumArtist.isNotEmpty && i.albumArtist != song.artist) ('Album artist', i.albumArtist),
+              if (song.year > 0) ('Year', '${song.year}'),
+              if (song.track > 0) ('Track', '${song.track}${i != null && i.disc > 1 ? ' · disc ${i.disc}' : ''}'),
+              if (i != null && i.genre.isNotEmpty) ('Genre', i.genre),
+              ('Length', fmtDuration(song.duration)),
+              if (i != null)
+                ('File', [
+                  if (i.codec.isNotEmpty) i.codec,
+                  if (i.bitRate > 0) '${i.bitRate} kbps',
+                  if (i.sampleRate > 0) '${(i.sampleRate / 1000).toStringAsFixed(1)} kHz',
+                  if (i.size > 0) fmtBytes(i.size),
+                ].join(' · ')),
+              if (song.trackGain != null) ('ReplayGain', '${song.trackGain!.toStringAsFixed(1)} dB'),
+              if (i != null)
+                ('Source', switch (i.source) {
+                  'spotify' => 'Spotify playlist sync',
+                  'youtube' => 'YouTube playlist sync',
+                  'torrent' => 'Torrent download',
+                  _ => 'Copied to the server',
+                }),
+              if (i != null && i.metadata == 'itunes') ('Tags', 'Completed from the iTunes catalog'),
+              if (i != null && i.copies > 1) ('On the server', '${i.copies} copies (other playlists or users)'),
+              if (i != null && i.added != null && i.added!.length >= 10) ('Added', i.added!.substring(0, 10)),
+            ];
+            return SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Cover(song.coverArt ?? s.coverArt, size: 64),
+                  const SizedBox(width: 14),
+                  Expanded(
+                      child: Text(song.title,
+                          style: Theme.of(c).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis)),
+                ]),
+                const SizedBox(height: 16),
+                for (final (k, v) in rows.where((r) => r.$2.isNotEmpty))
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      SizedBox(width: 110, child: Text(k, style: TextStyle(color: cs.outline))),
+                      Expanded(child: SelectableText(v)),
+                    ]),
+                  ),
+                if (i != null && i.url.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.open_in_new_rounded),
+                      label: Text(i.source == 'spotify' ? 'Open in Spotify' : 'Open on YouTube'),
+                      onPressed: () => launchUrl(Uri.parse(i.url), mode: LaunchMode.externalApplication),
+                    ),
+                  ),
+              ]),
+            );
+          },
+        ),
+      ),
+    );

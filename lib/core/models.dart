@@ -124,10 +124,70 @@ class Playlist {
 /// A playlist the server keeps in sync with Spotify / YouTube.
 class SyncedPlaylist {
   final String name, url;
-  final int songs, failed;
-  SyncedPlaylist(this.name, this.url, this.songs, this.failed);
+
+  /// reused: songs taken from files already on the server instead of downloading them.
+  final int songs, failed, reused;
+  SyncedPlaylist(this.name, this.url, this.songs, this.failed, [this.reused = 0]);
   factory SyncedPlaylist.fromJson(Map j) =>
-      SyncedPlaylist('${j['name']}', '${j['url']}', _int(j['songs']), _int(j['failed']));
+      SyncedPlaylist('${j['name']}', '${j['url']}', _int(j['songs']), _int(j['failed']), _int(j['reused']));
+}
+
+/// Where a song came from (server song index) plus file details.
+class SongInfo {
+  final String source, url, folder, metadata, codec, genre, albumArtist;
+  final int copies, bitRate, sampleRate, size, disc;
+  final String? added;
+  SongInfo(this.source, this.url, this.folder, this.metadata, this.codec, this.genre, this.albumArtist, this.copies,
+      this.bitRate, this.sampleRate, this.size, this.disc, this.added);
+  factory SongInfo.fromJson(Map j) => SongInfo(
+      _str(j['source']) ?? '',
+      _str(j['url']) ?? '',
+      _str(j['folder']) ?? '',
+      _str(j['metadata']) ?? '',
+      _str(j['codec']) ?? '',
+      _str(j['genre']) ?? '',
+      _str(j['albumArtist']) ?? '',
+      _int(j['copies']),
+      _int(j['bitRate']),
+      _int(j['sampleRate']),
+      _int(j['size']),
+      _int(j['disc']),
+      _str(j['added']));
+}
+
+/// Albums of a torrent that are on the server already.
+class LibraryMatch {
+  final String artist, album;
+  final int songs;
+  final bool yours;
+  LibraryMatch(this.artist, this.album, this.songs, this.yours);
+  factory LibraryMatch.fromJson(Map j) => LibraryMatch('${j['artist']}', '${j['album']}', _int(j['songs']), j['yours'] == true);
+}
+
+/// A post in the hidden space. There is no uploader field: the server keeps none.
+class VaultItem {
+  final String id, kind, caption, status;
+  final String? error;
+  final int w, h, created;
+  final double dur;
+  final bool mine, canDelete;
+  VaultItem(this.id, this.kind, this.caption, this.status, this.error, this.w, this.h, this.created, this.dur, this.mine,
+      this.canDelete);
+  factory VaultItem.fromJson(Map j) => VaultItem(
+      '${j['id']}',
+      _str(j['kind']) ?? '',
+      _str(j['caption']) ?? '',
+      _str(j['status']) ?? 'ready',
+      _str(j['error']),
+      _int(j['w']),
+      _int(j['h']),
+      _int(j['created']),
+      (j['dur'] as num? ?? 0).toDouble(),
+      j['mine'] == true,
+      j['canDelete'] == true);
+  bool get ready => status == 'ready';
+  bool get isVideo => kind == 'video' || kind == 'gif';
+  double get aspect => w > 0 && h > 0 ? (w / h).clamp(0.5, 2.4) : 1;
 }
 
 class Video {
@@ -154,9 +214,12 @@ class Torrent {
 
   /// Music downloads: import status (downloading, scanning, done, no-audio, not-found, removed).
   final String? jobStatus, playlistName, jobError;
-  final int songs, expected;
+
+  /// reused: songs the library had already (not copied again); elsewhere: also in other libraries.
+  final int songs, expected, reused, elsewhere;
   Torrent(this.hash, this.name, this.state, this.progress, this.dlspeed, this.eta, this.size, this.seeds,
-      {this.kind = 'video', this.jobStatus, this.playlistName, this.jobError, this.songs = 0, this.expected = 0});
+      {this.kind = 'video', this.jobStatus, this.playlistName, this.jobError, this.songs = 0, this.expected = 0,
+      this.reused = 0, this.elsewhere = 0});
   factory Torrent.fromJson(Map j) {
     final job = j['job'] as Map?;
     return Torrent(
@@ -174,6 +237,8 @@ class Torrent {
       jobError: job == null ? null : _str(job['error']),
       songs: job == null ? 0 : _int(job['songs']),
       expected: job == null ? 0 : _int(job['expected']),
+      reused: job == null ? 0 : _int(job['reused']),
+      elsewhere: job == null ? 0 : _int(job['elsewhere']),
     );
   }
 }
