@@ -36,6 +36,9 @@ static void my_application_activate(GApplication* application) {
   gtk_window_set_title(window, "homemusic");
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
+  // Skia renderer by default: Impeller's OpenGL backend drops letters and runs slowly
+  // on some graphics drivers. HOMEMUSIC_IMPELLER=1 switches Impeller back on.
+  fl_dart_project_set_enable_impeller(project, g_getenv("HOMEMUSIC_IMPELLER") != nullptr);
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);
 

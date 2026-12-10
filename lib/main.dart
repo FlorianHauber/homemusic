@@ -52,7 +52,11 @@ class App extends StatelessWidget {
     ).copyWith(
       surface: b == Brightness.dark ? const Color(0xFF101211) : const Color(0xFFFBFCFB),
     );
+    final linux = !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
     return ThemeData(
+      // bundled on Linux: some systems have no font for letters like ä, ß or Cyrillic
+      fontFamily: linux ? 'NotoSans' : null,
+      fontFamilyFallback: linux ? const ['Noto Sans', 'DejaVu Sans', 'Noto Color Emoji', 'sans-serif'] : null,
       colorScheme: cs,
       useMaterial3: true,
       scaffoldBackgroundColor: cs.surface,
