@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
@@ -55,11 +56,14 @@ class Connect extends ChangeNotifier {
     _running = false;
     _gen++;
     _heartbeat?.cancel();
+    _stateT?.cancel();
   }
 
   Future<void> _poll(int gen) async {
     var backoff = 2;
+    var failed = false;
     while (_running && gen == _gen) {
+      List cmds;
       try {
         final r = await Api.I.client
             .get(Api.I.api('/api/connect/poll', {
@@ -69,17 +73,27 @@ class Connect extends ChangeNotifier {
             }))
             .timeout(const Duration(seconds: 40));
         if (r.statusCode != 200) throw Exception('poll ${r.statusCode}');
-        backoff = 2;
-        final j = await Api.I.apiGet('/api/connect/devices'); // keep list fresh
-        _setDevices(j as Map);
-        final body = (await _decode(r.bodyBytes))['commands'] as List? ?? [];
-        for (final c in body) {
-          await _run(c as Map);
-        }
+        cmds = (await _decode(r.bodyBytes))['commands'] as List? ?? [];
       } catch (_) {
+        failed = true;
         await Future.delayed(Duration(seconds: backoff));
-        backoff = (backoff * 2).clamp(2, 30);
+        backoff = (backoff * 2).clamp(2, 10);
+        continue;
       }
+      backoff = 2;
+      // The server may have restarted and forgotten this device's state.
+      if (failed) unawaited(_sendState());
+      failed = false;
+      // Commands first: they are already taken off the server's queue.
+      for (final c in cmds) {
+        if (c is! Map) continue;
+        try {
+          await _run(c);
+        } catch (e) {
+          debugPrint('connect ${c['cmd']}: $e');
+        }
+      }
+      unawaited(refresh()); // keep the device list fresh
     }
   }
 
@@ -98,6 +112,8 @@ class Connect extends ChangeNotifier {
 
   Map<String, dynamic> get myState {
     final p = Player.I;
+    // At most 300 songs around the playing one, so continueHere gets what follows.
+    final start = max(0, min(p.index - 50, p.queue.length - 300));
     return {
       'song': p.current?.toJson(),
       'playing': p.playing,
@@ -106,7 +122,8 @@ class Connect extends ChangeNotifier {
       'index': p.index,
       'shuffle': p.shuffle,
       'repeat': p.repeat,
-      'queue': [for (final s in p.queue.take(300)) s.toJson()],
+      'queue_start': start,
+      'queue': [for (final s in p.queue.skip(start).take(300)) s.toJson()],
     };
   }
 
@@ -176,22 +193,39 @@ class Connect extends ChangeNotifier {
 
   /// Take over what [d] is playing; it pauses.
   Future<void> continueHere(Device d) async {
-    if (d.queue.isEmpty && d.song == null) return;
-    final q = d.queue.isNotEmpty ? d.queue : [d.song!];
-    await Player.I.play(q,
-        start: d.index.clamp(0, q.length - 1), position: Duration(milliseconds: d.positionMs(serverNow(), clockOffset)));
-    await send(d.id, {'cmd': 'pause'});
+    final song = d.song;
+    if (song == null) return;
+    // The reported queue is a window of at most 300 songs: find the playing
+    // song in it, or play that song alone.
+    var q = d.queue, i = d.index - ((d.state?['queue_start'] as num?)?.toInt() ?? 0);
+    if (i < 0 || i >= q.length || q[i].id != song.id) {
+      i = q.indexWhere((s) => s.id == song.id);
+      if (i < 0) (q, i) = ([song], 0);
+    }
+    final pos = Duration(milliseconds: d.positionMs(serverNow(), clockOffset));
+    // Pause there first so both never play at once; play here even if the
+    // other device is unreachable.
+    try {
+      await send(d.id, {'cmd': 'pause'});
+    } catch (_) {}
+    await Player.I.play(q, start: i, position: pos);
   }
 
   Future<void> _run(Map c) async {
     final p = Player.I;
+    // just_audio's play() completes only when playback stops again (and never
+    // with an empty queue), so it is not awaited: that would stall the poll.
     switch (c['cmd']) {
       case 'play':
-        await p.resume();
+        if (p.current != null) unawaited(p.resume());
       case 'pause':
         await p.pause();
       case 'toggle':
-        await p.toggle();
+        if (p.playing) {
+          await p.pause();
+        } else if (p.current != null) {
+          unawaited(p.resume());
+        }
       case 'next':
         await p.next();
       case 'prev':
@@ -199,11 +233,20 @@ class Connect extends ChangeNotifier {
       case 'seek':
         await p.seek(Duration(milliseconds: (c['position_ms'] as num? ?? 0).toInt()));
       case 'jump':
-        await p.jump((c['index'] as num? ?? 0).toInt());
+        final i = (c['index'] as num? ?? 0).toInt();
+        if (i >= 0 && i < p.queue.length) await p.jump(i);
       case 'shuffle':
-        await p.toggleShuffle();
+        // 'on' sets the mode, so two controllers tapping at once agree
+        if (c['on'] is! bool || c['on'] != p.shuffle) await p.toggleShuffle();
       case 'repeat':
-        p.cycleRepeat();
+        final m = (c['mode'] as num?)?.toInt();
+        if (m == null) {
+          p.cycleRepeat();
+        } else {
+          for (var n = 0; n < 3 && p.repeat != m.clamp(0, 2); n++) {
+            p.cycleRepeat();
+          }
+        }
       case 'load':
         final songs = [for (final s in c['songs'] as List? ?? []) Song.fromJson(s as Map)];
         await p.play(songs,
@@ -212,8 +255,33 @@ class Connect extends ChangeNotifier {
             autoplay: c['play'] != false);
       case 'queue':
         await p.addToQueue([for (final s in c['songs'] as List? ?? []) Song.fromJson(s as Map)]);
+      case '_test' when _testHooks:
+        await _testHook(c);
     }
-    _sendState();
+    _stateT?.cancel();
+    await _sendState();
+  }
+
+  /// Test builds only (--dart-define=HOMEMUSIC_CX_TEST=true): lets a test
+  /// script make this device act as a controller. Release builds drop it.
+  static const _testHooks = bool.fromEnvironment('HOMEMUSIC_CX_TEST');
+
+  Future<void> _testHook(Map c) async {
+    await refresh();
+    final d = devices.where((x) => x.id == c['to']).firstOrNull;
+    switch (c['op']) {
+      case 'transfer':
+        if (d != null) await transferTo(d);
+      case 'continue':
+        if (d != null) await continueHere(d);
+      case 'playOn':
+        if (d != null) {
+          await playOn(d, [for (final s in c['songs'] as List) Song.fromJson(s as Map)],
+              index: (c['index'] as num? ?? 0).toInt());
+        }
+      case 'send':
+        await send('${c['to']}', Map<String, dynamic>.from(c['send'] as Map));
+    }
   }
 }
 
