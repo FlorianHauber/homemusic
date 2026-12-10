@@ -13,8 +13,9 @@ import '../core/models.dart';
 import 'common.dart';
 
 /// Hidden space: videos, gifs and photos shared among accounts the owner picks.
-/// Nothing in the app points to it. Members open it with the swipe pattern on
-/// the Home title, or by typing the password in Search and pressing Enter.
+/// Nothing in the app points to it. Members open it by tapping the Home title
+/// 3 times and logging in (their own account password or the space password),
+/// with the swipe pattern on the Home title, or by typing the password in Search.
 /// For everyone else the server answers 404 and /api/me has no vault field.
 /// Posts carry no uploader; the server strips metadata from every upload.
 class VaultGate {
@@ -40,8 +41,8 @@ class VaultGate {
   }
 }
 
-/// Records directional swipes (U, D, L, R) on [child]. After a 0.9 s pause the
-/// pattern goes to the server. Plain child for non-members.
+/// On [child]: 3 quick taps open a login box; directional swipes (U, D, L, R)
+/// go to the server as a pattern after a 0.9 s pause. Plain child for non-members.
 class SwipeUnlock extends StatefulWidget {
   const SwipeUnlock({super.key, required this.child});
   final Widget child;
@@ -53,11 +54,23 @@ class _SwipeUnlockState extends State<SwipeUnlock> {
   final _seq = <String>[];
   Offset _d = Offset.zero;
   Timer? _t;
+  int _taps = 0;
+  DateTime _lastTap = DateTime(0);
 
   @override
   void dispose() {
     _t?.cancel();
     super.dispose();
+  }
+
+  void _tap() {
+    final now = DateTime.now();
+    _taps = now.difference(_lastTap) < const Duration(milliseconds: 600) ? _taps + 1 : 1;
+    _lastTap = now;
+    if (_taps >= 3) {
+      _taps = 0;
+      showDialog(context: context, builder: (_) => const _LoginDialog());
+    }
   }
 
   void _end() {
@@ -79,11 +92,70 @@ class _SwipeUnlockState extends State<SwipeUnlock> {
       ? widget.child
       : GestureDetector(
           behavior: HitTestBehavior.translucent,
+          onTap: _tap,
           onPanStart: (_) => _d = Offset.zero,
           onPanUpdate: (u) => _d += u.delta,
           onPanEnd: (_) => _end(),
           child: widget.child,
         );
+}
+
+/// Password box behind the triple tap. Takes the member's account password or
+/// the space password; opens the space when the server accepts it.
+class _LoginDialog extends StatefulWidget {
+  const _LoginDialog();
+  @override
+  State<_LoginDialog> createState() => _LoginDialogState();
+}
+
+class _LoginDialogState extends State<_LoginDialog> {
+  final _c = TextEditingController();
+  bool _busy = false;
+  String? _err;
+
+  Future<void> _go() async {
+    final pw = _c.text;
+    if (pw.isEmpty || _busy) return;
+    setState(() {
+      _busy = true;
+      _err = null;
+    });
+    final r = await Api.I.vaultUnlock(pw).then<({String token, bool owner})?>((v) => v, onError: (e) {
+      if (mounted) setState(() => _err = '$e');
+      return null;
+    });
+    if (!mounted) return;
+    if (r == null) {
+      setState(() {
+        _busy = false;
+        _err ??= 'Wrong password';
+      });
+      return;
+    }
+    final nav = Navigator.of(context, rootNavigator: true);
+    nav.pop();
+    nav.push(MaterialPageRoute(builder: (_) => VaultPage(token: r.token, owner: r.owner)));
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Log in'),
+        content: TextField(
+          controller: _c,
+          autofocus: true,
+          obscureText: true,
+          decoration: InputDecoration(labelText: 'Password', errorText: _err),
+          onSubmitted: (_) => _go(),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(
+              onPressed: _busy ? null : _go,
+              child: _busy
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Text('Log in')),
+        ],
+      );
 }
 
 // ============================================================== players
@@ -791,8 +863,9 @@ class _VaultSettingsPageState extends State<VaultSettingsPage> {
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                 child: Text(
                     'Only members can open this space; for everyone else it does not exist in the app or on the server. '
-                    'Members open it by swiping the pattern on the Home title, or by typing the password in Search and '
-                    'pressing Enter. Posts show no names.',
+                    'Members tap the Home title 3 times and log in with their own account password (or the space '
+                    'password below). The swipe pattern on the Home title and the password typed in Search also work. '
+                    'Posts show no names.',
                     style: TextStyle(color: cs.outline)),
               ),
               ListTile(

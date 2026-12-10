@@ -214,7 +214,7 @@ class _UpdateTile extends StatelessWidget {
         subtitle: LinearProgressIndicator(value: u.progress! > 0 ? u.progress : null),
       );
     }
-    return ListTile(
+    final tile = ListTile(
       leading: const Icon(Icons.system_update_rounded),
       title: Text(u.hasUpdate ? 'Update available (${u.availableName})' : 'Check for updates'),
       subtitle: Text(u.error ?? (u.hasUpdate ? 'Tap to install' : 'Up to date (${u.currentName}, build ${u.current})')),
@@ -227,6 +227,18 @@ class _UpdateTile extends StatelessWidget {
         }
       },
     );
+    if (!u.hasUpdate || defaultTargetPlatform != TargetPlatform.android) return tile;
+    // When Android says "App not installed", the installed app was signed with another
+    // key (homemusic 1.x): uninstall it once, then install from the browser link.
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      tile,
+      ListTile(
+        leading: const Icon(Icons.open_in_browser_rounded),
+        title: const Text('Download the update in the browser'),
+        subtitle: const Text('If the update does not install. "App not installed": uninstall homemusic once, then install it.'),
+        onTap: () => launchUrl(Uri.parse(u.browserApkUrl), mode: LaunchMode.externalApplication),
+      ),
+    ]);
   }
 }
 
