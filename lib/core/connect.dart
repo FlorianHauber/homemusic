@@ -182,14 +182,18 @@ class Connect extends ChangeNotifier {
     await p.pause();
   }
 
-  /// Send songs to [d] and play them there.
-  Future<void> playOn(Device d, List<Song> songs, {int index = 0}) => send(d.id, {
-        'cmd': 'load',
-        'songs': [for (final s in songs) s.toJson()],
-        'index': index,
-        'position_ms': 0,
-        'play': true,
-      });
+  /// Send songs to [d] and play them there; this device pauses, as in
+  /// [transferTo], so only one device plays.
+  Future<void> playOn(Device d, List<Song> songs, {int index = 0}) async {
+    await send(d.id, {
+      'cmd': 'load',
+      'songs': [for (final s in songs) s.toJson()],
+      'index': index,
+      'position_ms': 0,
+      'play': true,
+    });
+    if (Player.I.playing) await Player.I.pause();
+  }
 
   /// Take over what [d] is playing; it pauses.
   Future<void> continueHere(Device d) async {
