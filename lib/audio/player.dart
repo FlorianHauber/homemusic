@@ -80,8 +80,10 @@ class Player extends ChangeNotifier {
     }
 
     ap.currentIndexStream.listen((i) {
-      // some backends repeat the same index; only a new track counts
-      if (i == null || i >= queue.length || (i == index && queue[i].id == _trackId)) return;
+      // Skip indexes from the middle of a queue rebuild (toggleShuffle) and
+      // stale ones; some backends repeat the same index, only a new track counts.
+      if (_rebuilding || i == null || i != ap.currentIndex) return;
+      if (i >= queue.length || (i == index && queue[i].id == _trackId)) return;
       index = i;
       _scrobbled = null;
       _cached = false;
@@ -108,6 +110,7 @@ class Player extends ChangeNotifier {
   }
 
   String? _trackId;
+  bool _rebuilding = false;
 
   void _onTrack() {
     final s = current;
@@ -313,14 +316,28 @@ class Player extends ChangeNotifier {
     final after = [for (final s in queue.sublist(index + 1)) _source(s)];
     final oldIndex = ap.currentIndex ?? 0;
     final oldLen = ap.sequence.length;
-    try {
-      if (oldIndex + 1 < oldLen) await ap.removeAudioSourceRange(oldIndex + 1, oldLen);
-      if (oldIndex > 0) await ap.removeAudioSourceRange(0, oldIndex);
-      await ap.addAudioSources(after);
-      await ap.insertAudioSources(0, before);
-    } catch (_) {
+    Future<void> reload() async {
       await ap.setAudioSources([for (final s in queue) _source(s)], initialIndex: index, initialPosition: pos);
       if (wasPlaying) unawaited(ap.play());
+    }
+
+    _rebuilding = true;
+    try {
+      // just_audio_media_kit (Linux) inserts several sources in reverse order,
+      // then reports the wrong current index, and restarts the song when
+      // sources before it go away: reload the queue at the position there.
+      if (kIsWeb || isAndroid || isIOS) {
+        if (oldIndex + 1 < oldLen) await ap.removeAudioSourceRange(oldIndex + 1, oldLen);
+        if (oldIndex > 0) await ap.removeAudioSourceRange(0, oldIndex);
+        await ap.addAudioSources(after);
+        await ap.insertAudioSources(0, before);
+      } else {
+        await reload();
+      }
+    } catch (_) {
+      await reload();
+    } finally {
+      _rebuilding = false;
     }
     Store.I.shuffle = shuffle;
     _changed();
