@@ -19,13 +19,20 @@ import 'common.dart';
 /// For everyone else the server answers 404 and /api/me has no vault field.
 /// Posts carry no uploader; the server strips metadata from every upload.
 class VaultGate {
+  /// From /api/me at start. Read at tap time: the Home page is built before /api/me answers.
   static bool member = false;
   static bool _opening = false;
+
+  /// Asks the server again when the start-up check failed or was not back yet.
+  static Future<bool> isMember() async {
+    if (!member) member = (await Api.I.me()).vault;
+    return member;
+  }
 
   /// Tries [secret] ("swipe:UDLR…" or a password). Opens the space and returns
   /// true when it is right; returns false silently otherwise.
   static Future<bool> tryOpen(BuildContext context, String secret) async {
-    if (!member || _opening) return false;
+    if (_opening || !await isMember() || !context.mounted) return false;
     _opening = true;
     try {
       final r = await Api.I.vaultUnlock(secret);
@@ -69,7 +76,9 @@ class _SwipeUnlockState extends State<SwipeUnlock> {
     _lastTap = now;
     if (_taps >= 3) {
       _taps = 0;
-      showDialog(context: context, builder: (_) => const _LoginDialog());
+      VaultGate.isMember().then((ok) {
+        if (ok && mounted) showDialog(context: context, builder: (_) => const _LoginDialog());
+      });
     }
   }
 
@@ -88,9 +97,7 @@ class _SwipeUnlockState extends State<SwipeUnlock> {
   }
 
   @override
-  Widget build(BuildContext context) => !VaultGate.member
-      ? widget.child
-      : GestureDetector(
+  Widget build(BuildContext context) => GestureDetector(
           behavior: HitTestBehavior.translucent,
           onTap: _tap,
           onPanStart: (_) => _d = Offset.zero,

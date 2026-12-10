@@ -250,7 +250,7 @@ class _SearchPageState extends State<SearchPage> {
           onChanged: _changed,
           onSubmitted: (v) async {
             final q = v.trim();
-            if (VaultGate.member && q.length >= 4 && await VaultGate.tryOpen(context, q)) {
+            if (q.length >= 4 && await VaultGate.tryOpen(context, q)) {
               _c.clear();
               _run('');
               return;
