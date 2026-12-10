@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/gestures.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:media_kit_video/media_kit_video.dart' as mkv;
 
@@ -244,12 +246,25 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
   final _upErrors = <String>[];
   bool _uploading = false;
 
+  /// The system file picker is open: on phones it puts the app in the background,
+  /// which must not lock the space (that closed it before the files came back).
+  bool _picking = false;
+
+  /// Full-screen swipe feed (one photo or video per screen) or the scrolling list.
+  bool _feed = true;
+  final _pc = PageController();
+  int _page = 0;
+  bool _paused = false;
+  DateTime _wheel = DateTime(0);
+
   String get _vt => widget.token;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _pool.muted = false; // sound on, like TikTok; the speaker button mutes
+    Player.I.pause();
     _load(reset: true);
   }
 
@@ -258,13 +273,14 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _poll?.cancel();
     _pool.dispose();
+    _pc.dispose();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
     // leaving the app locks the space again (not while an upload runs)
-    if ((s == AppLifecycleState.paused || s == AppLifecycleState.hidden) && mounted && !_uploading) _lock();
+    if ((s == AppLifecycleState.paused || s == AppLifecycleState.hidden) && mounted && !_uploading && !_picking) _lock();
   }
 
   /// Close the space and anything opened from it (viewer, settings).
@@ -289,6 +305,7 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
     try {
       final r = await Api.I.vaultFeed(_vt, offset: reset ? 0 : _items.length + _pending + _failed, limit: 30);
       if (!mounted) return;
+      final cur = _page < _items.length ? _items[_page].id : null;
       setState(() {
         if (reset) {
           _pending = r.items.where((e) => e.status == 'processing').length;
@@ -297,6 +314,12 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
         _take(r.items, reset: reset);
         _done = r.items.length < 30;
         _err = null;
+        // new uploads arrive at the top: stay on the photo or video being watched
+        final i = cur == null ? -1 : _items.indexWhere((e) => e.id == cur);
+        if (i >= 0 && i != _page) {
+          _page = i;
+          if (_pc.hasClients) _pc.jumpToPage(i);
+        }
       });
       _schedulePick();
       _precache();
@@ -333,6 +356,7 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
   }
 
   void _pick() {
+    if (_feed) return _syncFeed();
     final listBox = _listKey.currentContext?.findRenderObject() as RenderBox?;
     if (listBox == null || !listBox.hasSize) return;
     final view = listBox.localToGlobal(Offset.zero) & listBox.size;
@@ -373,6 +397,63 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
     }
   }
 
+  /// Feed: the current video plays, the next and previous ones are opened (paused).
+  void _syncFeed() {
+    if (_items.isEmpty) return;
+    _page = _page.clamp(0, _items.length - 1);
+    final cur = _items[_page];
+    final ids = [
+      for (final i in [_page, _page + 1, _page - 1])
+        if (i >= 0 && i < _items.length && _items[i].isVideo) _items[i].id
+    ];
+    final keep = ids.toSet();
+    for (final id in ids) {
+      _pool.get(id, Api.I.vaultFileUrl(_vt, id), keep);
+    }
+    _pool.playOnly(cur.isVideo && !_paused ? cur.id : null);
+    final sig = 'feed|${ids.join(',')}|$_paused';
+    if (sig != _sig) {
+      _sig = sig;
+      setState(() => _active = cur.isVideo ? cur.id : null);
+    }
+  }
+
+  void _onPage(int i) {
+    _page = i;
+    _paused = false;
+    if (i >= _items.length - 5) _load();
+    _syncFeed();
+  }
+
+  void _step(int d) {
+    if (!_pc.hasClients) return;
+    final to = (_page + d).clamp(0, max(0, _items.length - 1)).toInt();
+    _pc.animateToPage(to, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+  }
+
+  void _togglePause() {
+    setState(() => _paused = !_paused);
+    _syncFeed();
+  }
+
+  void _setFeed(bool feed, [int? index]) {
+    _pool.pauseAll();
+    _sig = '';
+    setState(() {
+      _feed = feed;
+      if (index != null) _page = index;
+      _paused = false;
+    });
+    if (feed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_pc.hasClients) _pc.jumpToPage(_page);
+        _syncFeed();
+      });
+    } else {
+      _schedulePick();
+    }
+  }
+
   void _toggleMute() {
     final m = !_pool.muted;
     if (!m) Player.I.pause();
@@ -401,6 +482,8 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
     );
     if (what == null) return;
     List<PickedMedia>? files;
+    _picking = true;
+    _pool.pauseAll();
     try {
       if (what == 'folder') {
         files = await pickMediaFolder();
@@ -412,6 +495,9 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
     } catch (e) {
       if (mounted) toast(context, '$e');
       return;
+    } finally {
+      _picking = false;
+      if (mounted) _schedulePick();
     }
     if (files == null || !mounted) return;
     if (files.isEmpty) {
@@ -511,12 +597,7 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
     }
   }
 
-  void _open(int index) {
-    _pool.pauseAll();
-    Navigator.of(context)
-        .push(MaterialPageRoute(builder: (_) => _Viewer(vt: _vt, items: _items, index: index)))
-        .then((_) => mounted ? _schedulePick() : null);
-  }
+  void _open(int index) => _setFeed(true, index);
 
   Widget _status(ColorScheme cs) {
     final lines = <String>[
@@ -544,6 +625,107 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
     );
   }
 
+  Widget _empty() => _loading
+      ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+      : Center(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Text(_err ?? 'Nothing here yet.\nTap the photo button to upload photos, videos or a folder.',
+                textAlign: TextAlign.center, style: const TextStyle(color: Colors.white70)),
+          ),
+        );
+
+  /// TikTok-style: one photo or video per screen, swipe up for the next. Mouse wheel,
+  /// mouse drag and the arrow keys work too (Linux, web).
+  Widget _feedView() => Focus(
+        autofocus: true,
+        onKeyEvent: (_, e) {
+          if (e is! KeyDownEvent) return KeyEventResult.ignored;
+          final k = e.logicalKey;
+          if (k == LogicalKeyboardKey.arrowDown || k == LogicalKeyboardKey.keyJ || k == LogicalKeyboardKey.pageDown) {
+            _step(1);
+          } else if (k == LogicalKeyboardKey.arrowUp || k == LogicalKeyboardKey.keyK || k == LogicalKeyboardKey.pageUp) {
+            _step(-1);
+          } else if (k == LogicalKeyboardKey.space) {
+            _togglePause();
+          } else if (k == LogicalKeyboardKey.keyM) {
+            _toggleMute();
+          } else {
+            return KeyEventResult.ignored;
+          }
+          return KeyEventResult.handled;
+        },
+        child: Listener(
+          onPointerSignal: (e) {
+            if (e is! PointerScrollEvent || e.scrollDelta.dy.abs() < 4) return;
+            final now = DateTime.now();
+            if (now.difference(_wheel).inMilliseconds < 350) return; // one page per wheel flick
+            _wheel = now;
+            _step(e.scrollDelta.dy > 0 ? 1 : -1);
+          },
+          child: PageView.builder(
+            controller: _pc,
+            scrollDirection: Axis.vertical,
+            onPageChanged: _onPage,
+            itemCount: _items.length,
+            itemBuilder: (c, i) {
+              final it = _items[i];
+              return _FeedPage(
+                vt: _vt,
+                item: it,
+                player: _pool.peek(it.id),
+                active: it.id == _active,
+                paused: _paused && i == _page,
+                muted: _pool.muted,
+                index: i,
+                total: _done ? _items.length : null,
+                onTap: it.isVideo ? _togglePause : null,
+                onMute: _toggleMute,
+                onDelete: it.canDelete ? () => _menu(it) : null,
+              );
+            },
+          ),
+        ),
+      );
+
+  Widget _listView() => NotificationListener<ScrollNotification>(
+        onNotification: (n) {
+          _schedulePick();
+          if (n.metrics.pixels > n.metrics.maxScrollExtent - 2000) _load();
+          return false;
+        },
+        child: RefreshIndicator(
+          onRefresh: () => _load(reset: true),
+          child: ListView.builder(
+            key: _listKey,
+            // build ahead so pictures are decoded before they scroll in
+            // ignore: deprecated_member_use
+            cacheExtent: 2000,
+            itemCount: _items.length + (_done ? 0 : 1),
+            itemBuilder: (c, i) {
+              if (i == _items.length) {
+                return const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))),
+                );
+              }
+              final it = _items[i];
+              return _MediaTile(
+                key: _keys.putIfAbsent(it.id, GlobalKey.new),
+                vt: _vt,
+                item: it,
+                player: _pool.peek(it.id),
+                active: it.id == _active,
+                muted: _pool.muted,
+                onTap: () => _open(i),
+                onLongPress: () => _menu(it),
+                onMute: _toggleMute,
+              );
+            },
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -555,9 +737,9 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
         title: const Text('Space', style: TextStyle(fontWeight: FontWeight.w700)),
         actions: [
           IconButton(
-              tooltip: _pool.muted ? 'Sound on' : 'Sound off',
-              icon: Icon(_pool.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded),
-              onPressed: _toggleMute),
+              tooltip: _feed ? 'List' : 'Full screen',
+              icon: Icon(_feed ? Icons.view_agenda_outlined : Icons.fullscreen_rounded),
+              onPressed: () => _setFeed(!_feed)),
           IconButton(tooltip: 'Upload', icon: const Icon(Icons.add_photo_alternate_outlined), onPressed: _pickUpload),
           if (widget.owner)
             IconButton(
@@ -565,65 +747,93 @@ class _VaultPageState extends State<VaultPage> with WidgetsBindingObserver {
                 icon: const Icon(Icons.manage_accounts_outlined),
                 onPressed: () {
                   _pool.pauseAll();
-                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => VaultSettingsPage(vt: _vt)));
+                  Navigator.of(context)
+                      .push(MaterialPageRoute(builder: (_) => VaultSettingsPage(vt: _vt)))
+                      .then((_) => mounted ? _schedulePick() : null);
                 }),
           IconButton(tooltip: 'Lock', icon: const Icon(Icons.lock_outline_rounded), onPressed: _lock),
         ],
       ),
-      body: Column(children: [
-        _status(cs),
-        Expanded(
-          child: _items.isEmpty
-              ? (_loading
-                  ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-                  : Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(32),
-                        child: Text(_err ?? 'Nothing here yet.\nTap the photo button to upload photos, videos or a folder.',
-                            textAlign: TextAlign.center, style: const TextStyle(color: Colors.white70)),
-                      ),
-                    ))
-              : NotificationListener<ScrollNotification>(
-                  onNotification: (n) {
-                    _schedulePick();
-                    if (n.metrics.pixels > n.metrics.maxScrollExtent - 2000) _load();
-                    return false;
-                  },
-                  child: RefreshIndicator(
-                    onRefresh: () => _load(reset: true),
-                    child: ListView.builder(
-                      key: _listKey,
-                      // build ahead so pictures are decoded before they scroll in
-                      // ignore: deprecated_member_use
-                      cacheExtent: 2000,
-                      itemCount: _items.length + (_done ? 0 : 1),
-                      itemBuilder: (c, i) {
-                        if (i == _items.length) {
-                          return const Padding(
-                            padding: EdgeInsets.all(24),
-                            child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))),
-                          );
-                        }
-                        final it = _items[i];
-                        return _MediaTile(
-                          key: _keys.putIfAbsent(it.id, GlobalKey.new),
-                          vt: _vt,
-                          item: it,
-                          player: _pool.peek(it.id),
-                          active: it.id == _active,
-                          muted: _pool.muted,
-                          onTap: () => _open(i),
-                          onLongPress: () => _menu(it),
-                          onMute: _toggleMute,
-                        );
-                      },
-                    ),
-                  ),
-                ),
-        ),
-      ]),
+      body: ScrollConfiguration(
+        // drag with the mouse too (Flutter desktop and web only scroll with the wheel by default)
+        behavior: ScrollConfiguration.of(context).copyWith(dragDevices: PointerDeviceKind.values.toSet()),
+        child: Column(children: [
+          _status(cs),
+          Expanded(child: _items.isEmpty ? _empty() : (_feed ? _feedView() : _listView())),
+        ]),
+      ),
     );
   }
+}
+
+/// One screen of the feed: the photo or video fitted to the screen, buttons on the right.
+class _FeedPage extends StatelessWidget {
+  const _FeedPage({
+    required this.vt,
+    required this.item,
+    required this.player,
+    required this.active,
+    required this.paused,
+    required this.muted,
+    required this.index,
+    required this.total,
+    required this.onTap,
+    required this.onMute,
+    required this.onDelete,
+  });
+  final String vt;
+  final VaultItem item;
+  final (mk.Player, mkv.VideoController)? player;
+  final bool active, paused, muted;
+  final int index;
+  final int? total;
+  final VoidCallback? onTap, onDelete;
+  final VoidCallback onMute;
+
+  Widget _button(IconData icon, String tip, VoidCallback onPressed) => Padding(
+        padding: const EdgeInsets.only(top: 14),
+        child: Material(
+          color: Colors.black38,
+          shape: const CircleBorder(),
+          child: IconButton(tooltip: tip, icon: Icon(icon, color: Colors.white, size: 26), onPressed: onPressed),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Stack(fit: StackFit.expand, children: [
+          Image.network(Api.I.vaultThumbUrl(vt, item.id),
+              fit: BoxFit.contain, gaplessPlayback: true, errorBuilder: (_, _, _) => const SizedBox()),
+          // no zoom here: a pan gesture on the photo would stop the swipe to the next one
+          if (item.kind == 'image')
+            Image.network(Api.I.vaultFileUrl(vt, item.id),
+                fit: BoxFit.contain,
+                gaplessPlayback: true,
+                frameBuilder: (_, child, frame, sync) =>
+                    AnimatedOpacity(opacity: frame == null ? 0 : 1, duration: const Duration(milliseconds: 150), child: child),
+                errorBuilder: (_, _, _) => const SizedBox()),
+          if (item.isVideo && player != null) _InlineVideo(player: player!, active: active),
+          if (paused)
+            const Center(child: Icon(Icons.play_arrow_rounded, color: Colors.white70, size: 96)),
+          Positioned(
+            right: 12,
+            bottom: 32,
+            child: Column(children: [
+              if (item.kind == 'video')
+                _button(muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, muted ? 'Sound on' : 'Sound off', onMute),
+              if (onDelete != null) _button(Icons.more_horiz_rounded, 'More', onDelete!),
+            ]),
+          ),
+          Positioned(
+            left: 14,
+            bottom: 14,
+            child: Text(total == null ? '${index + 1}' : '${index + 1} / $total',
+                style: const TextStyle(color: Colors.white60, fontSize: 12)),
+          ),
+        ]),
+      );
 }
 
 /// One photo or video at its own aspect ratio (space reserved before it loads, so
@@ -758,88 +968,6 @@ class _InlineVideoState extends State<_InlineVideo> {
       ]),
     );
   }
-}
-
-// ============================================================== full screen
-class _Viewer extends StatefulWidget {
-  const _Viewer({required this.vt, required this.items, required this.index});
-  final String vt;
-  final List<VaultItem> items;
-  final int index;
-  @override
-  State<_Viewer> createState() => _ViewerState();
-}
-
-/// Full screen, swipe sideways to the next photo or video.
-class _ViewerState extends State<_Viewer> {
-  late final _pc = PageController(initialPage: widget.index);
-  late int _page = widget.index;
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-        backgroundColor: Colors.black,
-        extendBodyBehindAppBar: true,
-        appBar: AppBar(backgroundColor: Colors.transparent, foregroundColor: Colors.white),
-        body: PageView.builder(
-          controller: _pc,
-          itemCount: widget.items.length,
-          onPageChanged: (i) => setState(() => _page = i),
-          itemBuilder: (_, i) => _ViewerPage(vt: widget.vt, item: widget.items[i], current: i == _page),
-        ),
-      );
-}
-
-class _ViewerPage extends StatefulWidget {
-  const _ViewerPage({required this.vt, required this.item, required this.current});
-  final String vt;
-  final VaultItem item;
-  final bool current;
-  @override
-  State<_ViewerPage> createState() => _ViewerPageState();
-}
-
-class _ViewerPageState extends State<_ViewerPage> {
-  mk.Player? _p;
-  mkv.VideoController? _c;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.item.isVideo) {
-      _p = mk.Player(configuration: const mk.PlayerConfiguration(bufferSize: 32 << 20, title: 'homemusic'));
-      _c = mkv.VideoController(_p!);
-      _p!.setPlaylistMode(mk.PlaylistMode.single);
-      _p!.open(mk.Media(Api.I.vaultFileUrl(widget.vt, widget.item.id)), play: widget.current);
-      if (widget.current) Player.I.pause();
-    }
-  }
-
-  @override
-  void didUpdateWidget(_ViewerPage old) {
-    super.didUpdateWidget(old);
-    if (old.current != widget.current && _p != null) {
-      if (widget.current) {
-        Player.I.pause();
-        _p!.play();
-      } else {
-        _p!.pause();
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _p?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => _c != null
-      ? mkv.Video(controller: _c!)
-      : InteractiveViewer(
-          maxScale: 6,
-          child: Center(
-              child: Image.network(Api.I.vaultFileUrl(widget.vt, widget.item.id), fit: BoxFit.contain, gaplessPlayback: true)));
 }
 
 // ============================================================== settings (owner)
