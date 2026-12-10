@@ -78,7 +78,8 @@ class Player extends ChangeNotifier {
     }
 
     ap.currentIndexStream.listen((i) {
-      if (i == null || i == index && _scrobbled != null) return;
+      // some backends repeat the same index; only a new track counts
+      if (i == null || i >= queue.length || (i == index && queue[i].id == _trackId)) return;
       index = i;
       _scrobbled = null;
       _cached = false;
@@ -104,8 +105,12 @@ class Player extends ChangeNotifier {
     _saveQueueSoon();
   }
 
+  String? _trackId;
+
   void _onTrack() {
     final s = current;
+    if (s != null && s.id == _trackId && _scrobbled != null) return;
+    _trackId = s?.id;
     _applyVolume();
     if (sleepAfterSong && _sleepPrev != null && _sleepPrev != s?.id) {
       sleepAfterSong = false;
