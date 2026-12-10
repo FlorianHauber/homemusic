@@ -1,0 +1,43 @@
+# Builds the iPhone app (unsigned .ipa) on GitHub's macOS machines.
+# Runs for every release tag (v*) and attaches homemusic.ipa to that release,
+# or by hand from the Actions tab (the .ipa is then a workflow artifact).
+# Install it with AltStore or Sideloadly, which sign it with your Apple ID.
+name: iOS
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ipa:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter --version
+      - run: flutter pub get
+      - name: Build
+        run: flutter build ios --release --no-codesign
+      - name: Package .ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qr homemusic.ipa Payload
+          ls -la homemusic.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: homemusic-ipa
+          path: homemusic.ipa
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" homemusic.ipa --clobber

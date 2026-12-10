@@ -13,6 +13,7 @@ import '../core/offline.dart';
 import '../core/store.dart';
 
 bool get isAndroid => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+bool get isIOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
 /// The music player: queue, shuffle/repeat, ReplayGain, fades, equalizer,
 /// sleep timer. One instance; UI listens to it (ChangeNotifier) and to
@@ -61,7 +62,8 @@ class Player extends ChangeNotifier {
       final session = await AudioSession.instance;
       await session.configure(const AudioSessionConfiguration.music());
     } catch (_) {}
-    if (kIsWeb || isAndroid) {
+    // lock screen / notification controls and background playback
+    if (kIsWeb || isAndroid || isIOS) {
       try {
         _handler = await AudioService.init(
           builder: () => _Handler(this),

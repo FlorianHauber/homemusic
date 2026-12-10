@@ -41,5 +41,12 @@ fi
 tar czf - --exclude=./build --exclude=./.dart_tool --exclude=./android/.gradle \
   --exclude=./linux/flutter/ephemeral --exclude=./.idea . |
   ssh "$HOST" "rm -rf $DEST/app.new && mkdir -p $DEST/app.new && tar xzf - -C $DEST/app.new && rm -rf $DEST/app && mv $DEST/app.new $DEST/app && chmod 600 $DEST/app/android/key.properties $DEST/app/android/keystore/homemusic.jks"
+if [[ ${2:-} == release ]]; then
+  git push origin HEAD
+  APKS=build/app/outputs/flutter-apk/app-release.apk
+  cp "$APKS" "$OUT/homemusic.apk"
+  NOTES="Android: homemusic.apk. Linux: homemusic-linux.tar.gz or install.sh. iPhone: homemusic.ipa (built by GitHub in ~15 min)."
+  gh release create "v$NAME" "$OUT/homemusic.apk" "$OUT/homemusic-linux.tar.gz" --title "homemusic $NAME" --notes "$NOTES"
+fi
 rm -rf "$OUT"
 echo "published $NAME ($CODE)"

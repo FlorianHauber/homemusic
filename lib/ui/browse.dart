@@ -9,6 +9,7 @@ import '../core/offline.dart';
 import '../core/store.dart';
 import '../core/updater.dart';
 import 'common.dart';
+import 'get.dart';
 import 'detail.dart';
 import 'settings.dart';
 import 'videos.dart';
@@ -263,7 +264,16 @@ class _SearchPageState extends State<SearchPage> {
                     for (var i = 0; i < r.songs.length; i++)
                       SongTile(r.songs[i], onTap: () => Player.I.play([r.songs[i]])),
                   ],
-                  if (r.songs.isEmpty && r.albums.isEmpty && r.artists.isEmpty) const EmptyState('Nothing found'),
+                  if (r.songs.isEmpty && r.albums.isEmpty && r.artists.isEmpty) const EmptyState('Nothing in your library'),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.travel_explore_rounded),
+                      label: Text('Find "${_c.text.trim()}" on torrent sites'),
+                      onPressed: () => Navigator.of(context)
+                          .push(MaterialPageRoute(builder: (_) => TorrentSearchPage(music: true, initial: _c.text.trim()))),
+                    ),
+                  ),
                 ])),
     );
   }

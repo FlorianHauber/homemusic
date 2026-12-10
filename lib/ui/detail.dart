@@ -168,24 +168,121 @@ class PlaylistPage extends StatelessWidget {
   const PlaylistPage(this.id, {super.key});
   final String id;
   @override
-  Widget build(BuildContext context) => Scaffold(appBar: AppBar(), body: Loader<(Playlist, List<Song>)>(
+  Widget build(BuildContext context) => Scaffold(body: Loader<(Playlist, List<Song>)>(
         load: () => Api.I.playlist(id),
         builder: (c, d, reload) {
           final (p, songs) = d;
-          return SongListPage(
-            title: p.name,
-            subtitle: '${songs.length} songs · ${fmtDuration(p.duration)}',
-            coverArt: p.coverArt,
-            songs: songs,
-            keepType: 'playlist',
-            keepId: p.id,
-            shareId: p.id,
-            onRefresh: reload,
-            icon: Icons.queue_music_rounded,
-            scaffold: false,
+          final mine = p.owner.isEmpty || p.owner == Api.I.user;
+          return Scaffold(
+            appBar: AppBar(actions: [
+              if (mine)
+                PopupMenuButton<String>(
+                  onSelected: (v) async {
+                    try {
+                      switch (v) {
+                        case 'rename':
+                          final n = await promptText(context, 'Rename playlist', 'Name', initial: p.name, ok: 'Rename');
+                          if (n == null || n.trim().isEmpty || n.trim() == p.name) return;
+                          await Api.I.renamePlaylist(p.id, n.trim());
+                          await reload();
+                        case 'edit':
+                          final changed = await Navigator.of(context)
+                              .push<bool>(MaterialPageRoute(builder: (_) => PlaylistEditPage(p, songs)));
+                          if (changed == true) await reload();
+                        case 'delete':
+                          if (!await confirm(context, 'Delete "${p.name}"?',
+                              'The playlist is removed. The songs stay in the library.', ok: 'Delete')) {
+                            return;
+                          }
+                          await Api.I.deletePlaylist(p.id);
+                          if (context.mounted) Navigator.of(context).pop();
+                      }
+                    } catch (e) {
+                      if (context.mounted) toast(context, '$e');
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: 'rename', child: ListTile(leading: Icon(Icons.edit_outlined), title: Text('Rename'))),
+                    PopupMenuItem(value: 'edit', child: ListTile(leading: Icon(Icons.reorder_rounded), title: Text('Edit songs'))),
+                    PopupMenuItem(value: 'delete', child: ListTile(leading: Icon(Icons.delete_outline_rounded), title: Text('Delete'))),
+                  ],
+                ),
+            ]),
+            body: SongListPage(
+              title: p.name,
+              subtitle: '${songs.length} songs · ${fmtDuration(p.duration)}',
+              coverArt: p.coverArt,
+              songs: songs,
+              keepType: 'playlist',
+              keepId: p.id,
+              shareId: p.id,
+              onRefresh: reload,
+              icon: Icons.queue_music_rounded,
+              scaffold: false,
+            ),
           );
         },
       ));
+}
+
+/// Reorder and remove songs of a playlist; saves the whole list at once.
+class PlaylistEditPage extends StatefulWidget {
+  const PlaylistEditPage(this.playlist, this.songs, {super.key});
+  final Playlist playlist;
+  final List<Song> songs;
+  @override
+  State<PlaylistEditPage> createState() => _PlaylistEditPageState();
+}
+
+class _PlaylistEditPageState extends State<PlaylistEditPage> {
+  late final List<Song> _songs = [...widget.songs];
+  bool _saving = false;
+
+  Future<void> _save() async {
+    setState(() => _saving = true);
+    try {
+      await Api.I.setPlaylistSongs(widget.playlist.id, [for (final s in _songs) s.id]);
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        toast(context, '$e');
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(
+          title: Text(widget.playlist.name),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: FilledButton(onPressed: _saving ? null : _save, child: const Text('Save')),
+            ),
+          ],
+        ),
+        body: ReorderableListView.builder(
+          itemCount: _songs.length,
+          onReorder: (a, b) => setState(() => _songs.insert(b > a ? b - 1 : b, _songs.removeAt(a))),
+          itemBuilder: (c, i) {
+            final s = _songs[i];
+            return ListTile(
+              key: ValueKey('${s.id}-$i'),
+              leading: Cover(s.coverArt, size: 40),
+              title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                IconButton(
+                  icon: const Icon(Icons.remove_circle_outline_rounded),
+                  onPressed: () => setState(() => _songs.removeAt(i)),
+                ),
+                ReorderableDragStartListener(index: i, child: const Icon(Icons.drag_handle_rounded)),
+              ]),
+            );
+          },
+        ),
+      );
 }
 
 class FavoritesPage extends StatelessWidget {

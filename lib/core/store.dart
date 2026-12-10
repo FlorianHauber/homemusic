@@ -65,6 +65,7 @@ class Store extends ChangeNotifier {
     if (kIsWeb) return 'Web player';
     return switch (defaultTargetPlatform) {
       TargetPlatform.android => 'Phone',
+      TargetPlatform.iOS => 'iPhone',
       TargetPlatform.linux => 'Linux PC',
       _ => 'Device',
     };

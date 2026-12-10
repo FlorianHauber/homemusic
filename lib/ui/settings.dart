@@ -10,6 +10,7 @@ import '../core/models.dart';
 import '../core/offline.dart';
 import '../core/store.dart';
 import '../core/updater.dart';
+import 'accounts.dart';
 import 'common.dart';
 import 'now_playing.dart';
 import 'videos.dart';
@@ -22,10 +23,12 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   bool? _battery;
+  bool _admin = false;
 
   @override
   void initState() {
     super.initState();
+    Api.I.me().then((m) => mounted ? setState(() => _admin = m.admin) : null);
     if (isAndroid) {
       Permission.ignoreBatteryOptimizations.isGranted.then((v) => mounted ? setState(() => _battery = v) : null);
     }
@@ -155,6 +158,19 @@ class _SettingsPageState extends State<SettingsPage> {
               subtitle: Text('${Offline.I.songs.length} songs · ${fmtBytes(Offline.I.usedBytes)}'),
             ),
           ],
+          if (!kIsWeb || s.user.isNotEmpty)
+            ListTile(
+              leading: const Icon(Icons.password_rounded),
+              title: const Text('Change password'),
+              onTap: () => changeOwnPassword(context),
+            ),
+          if (_admin)
+            ListTile(
+              leading: const Icon(Icons.manage_accounts_outlined),
+              title: const Text('Accounts'),
+              subtitle: const Text('Add people, reset passwords'),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AccountsPage())),
+            ),
           head('Server'),
           ListTile(
             leading: const Icon(Icons.sync_rounded),
@@ -165,6 +181,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ListTile(
             leading: const Icon(Icons.downloading_rounded),
             title: const Text('Torrents on server'),
+            subtitle: const Text('Search and download music, movies and shows'),
             onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TorrentsPage())),
           ),
           if (Updater.I.supported) ...[

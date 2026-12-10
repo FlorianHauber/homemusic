@@ -148,20 +148,53 @@ class Video {
 }
 
 class Torrent {
-  final String hash, name, state;
+  final String hash, name, state, kind;
   final double progress;
   final int dlspeed, eta, size, seeds;
-  Torrent(this.hash, this.name, this.state, this.progress, this.dlspeed, this.eta, this.size, this.seeds);
-  factory Torrent.fromJson(Map j) => Torrent(
-        '${j['hash']}',
-        '${j['name']}',
-        '${j['state']}',
-        (j['progress'] as num? ?? 0).toDouble(),
-        _int(j['dlspeed']),
-        _int(j['eta']),
-        _int(j['size']),
-        _int(j['num_seeds']),
-      );
+
+  /// Music downloads: import status (downloading, scanning, done, no-audio, not-found, removed).
+  final String? jobStatus, playlistName, jobError;
+  final int songs, expected;
+  Torrent(this.hash, this.name, this.state, this.progress, this.dlspeed, this.eta, this.size, this.seeds,
+      {this.kind = 'video', this.jobStatus, this.playlistName, this.jobError, this.songs = 0, this.expected = 0});
+  factory Torrent.fromJson(Map j) {
+    final job = j['job'] as Map?;
+    return Torrent(
+      '${j['hash']}',
+      '${j['name']}',
+      '${j['state']}',
+      (j['progress'] as num? ?? 0).toDouble(),
+      _int(j['dlspeed']),
+      _int(j['eta']),
+      _int(j['size']),
+      _int(j['num_seeds']),
+      kind: _str(j['kind']) ?? 'video',
+      jobStatus: job == null ? null : _str(job['status']),
+      playlistName: job == null ? null : _str(job['playlistName']),
+      jobError: job == null ? null : _str(job['error']),
+      songs: job == null ? 0 : _int(job['songs']),
+      expected: job == null ? 0 : _int(job['expected']),
+    );
+  }
+}
+
+/// One result of a torrent site search (qBittorrent search plugins on the server).
+class TorrentHit {
+  final String name, url, site, page;
+  final int size, seeds, leechers;
+  TorrentHit(this.name, this.url, this.site, this.page, this.size, this.seeds, this.leechers);
+  factory TorrentHit.fromJson(Map j) => TorrentHit('${j['name']}', '${j['url']}', _str(j['site']) ?? '',
+      _str(j['page']) ?? '', _int(j['size']), _int(j['seeds']), _int(j['leechers']));
+}
+
+/// A music account on the server (admins only see the list).
+class Account {
+  final String id, userName, name;
+  final bool isAdmin, protected;
+  final String? lastAccess;
+  Account(this.id, this.userName, this.name, this.isAdmin, this.protected, this.lastAccess);
+  factory Account.fromJson(Map j) => Account('${j['id']}', '${j['userName']}', _str(j['name']) ?? '',
+      j['isAdmin'] == true, j['protected'] == true, _str(j['lastAccessAt']));
 }
 
 String fmtDuration(int sec) {

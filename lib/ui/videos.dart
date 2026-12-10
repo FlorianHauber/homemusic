@@ -14,6 +14,7 @@ import '../core/fs.dart';
 import '../core/models.dart';
 import '../core/store.dart';
 import 'common.dart';
+import 'get.dart';
 
 // ============================================================== downloads
 /// Videos saved on the device for watching without the server.
@@ -87,6 +88,11 @@ class _VideosPageState extends State<VideosPage> {
         appBar: AppBar(
           title: const Text('Videos', style: TextStyle(fontWeight: FontWeight.w700)),
           actions: [
+            IconButton(
+              tooltip: 'Find movies and shows',
+              icon: const Icon(Icons.travel_explore_rounded),
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TorrentSearchPage(music: false))),
+            ),
             IconButton(
               tooltip: 'Torrents on server',
               icon: const Icon(Icons.downloading_rounded),
@@ -455,6 +461,14 @@ class _TorrentsPageState extends State<TorrentsPage> {
     }
   }
 
+  String _musicStatus(Torrent t) => switch (t.jobStatus) {
+        'scanning' => 'Adding ${t.expected} songs to the library…',
+        'done' => 'In your library: ${t.songs} songs${t.playlistName != null && t.playlistName!.isNotEmpty ? ' · added to "${t.playlistName}"' : ''}',
+        'no-audio' => 'Done · no music files in this torrent',
+        'not-found' => 'Copied, but the library scan did not find the songs',
+        _ => 'Done · ${fmtBytes(t.size)}${t.jobError != null ? ' · ${t.jobError}' : ''}',
+      };
+
   String _eta(int s) => s <= 0 || s >= 8640000 ? '' : ' · ${fmtDuration(s)} left';
 
   @override
@@ -462,13 +476,24 @@ class _TorrentsPageState extends State<TorrentsPage> {
     final cs = Theme.of(context).colorScheme;
     final l = _list;
     return Scaffold(
-      appBar: AppBar(title: const Text('Torrents on server')),
+      appBar: AppBar(title: const Text('Torrents on server'), actions: [
+        IconButton(
+          tooltip: 'Find music',
+          icon: const Icon(Icons.library_music_outlined),
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TorrentSearchPage(music: true))),
+        ),
+        IconButton(
+          tooltip: 'Find movies and shows',
+          icon: const Icon(Icons.travel_explore_rounded),
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TorrentSearchPage(music: false))),
+        ),
+      ]),
       floatingActionButton: FloatingActionButton(onPressed: _add, child: const Icon(Icons.add_rounded)),
       body: l == null
           ? (_err != null ? EmptyState(_err!, icon: Icons.cloud_off_rounded) : const Center(child: CircularProgressIndicator(strokeWidth: 2)))
           : l.isEmpty
               ? const EmptyState(
-                  'No torrents.\nTap + and paste a magnet link, or tap a magnet link / .torrent file anywhere on the phone and pick homemusic.',
+                  'No torrents.\nSearch with the buttons at the top, tap + and paste a magnet link, or open a magnet link / .torrent file with homemusic.',
                   icon: Icons.downloading_rounded)
               : ListView.builder(
                   padding: const EdgeInsets.only(bottom: 88),
@@ -482,14 +507,16 @@ class _TorrentsPageState extends State<TorrentsPage> {
                         const SizedBox(height: 6),
                         LinearProgressIndicator(value: t.progress, color: done ? cs.tertiary : null),
                         const SizedBox(height: 4),
-                        Text(done
+                        Text(t.kind == 'music' && done
+                            ? _musicStatus(t)
+                            : done
                             ? 'Done · ${fmtBytes(t.size)} · ${t.state}'
                             : '${(t.progress * 100).toStringAsFixed(1)}% of ${fmtBytes(t.size)} · ${fmtBytes(t.dlspeed)}/s · ${t.seeds} seeds${_eta(t.eta)}'),
                       ]),
                       trailing: IconButton(
                         icon: const Icon(Icons.delete_outline_rounded),
                         onPressed: () async {
-                          if (await confirm(context, 'Remove torrent?', 'Stops seeding. The imported video in Movies stays.', ok: 'Remove')) {
+                          if (await confirm(context, 'Remove torrent?', t.kind == 'music' ? 'Stops seeding. The songs in your library stay.' : 'Stops seeding. The imported video in Movies stays.', ok: 'Remove')) {
                             try {
                               await Api.I.removeTorrent(t.hash);
                               _load();

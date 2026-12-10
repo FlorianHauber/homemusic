@@ -60,6 +60,7 @@ class Api {
   String get _apiBase => legacy ? _b.replace(port: 4534).toString() : base;
   String get homieBase => legacy ? _b.replace(port: 4535).toString() : '$base/homie';
 
+  String get user => _user;
   Map<String, String> get auth => {'u': _user, 't': _token, 's': _salt, 'v': '1.16.1', 'c': 'homemusic', 'f': 'json'};
   String get authQuery => Uri(queryParameters: auth).query;
 
@@ -137,6 +138,14 @@ class Api {
       sub('createPlaylist', {'name': name, 'songId': songIds});
   Future<void> addToPlaylist(String id, List<String> songIds) =>
       sub('updatePlaylist', {'playlistId': id, 'songIdToAdd': songIds});
+  Future<String> newPlaylist(String name) async =>
+      '${((await sub('createPlaylist', {'name': name}))['playlist'] as Map)['id']}';
+  Future<void> renamePlaylist(String id, String name) => sub('updatePlaylist', {'playlistId': id, 'name': name});
+  Future<void> deletePlaylist(String id) => sub('deletePlaylist', {'id': id});
+
+  /// Replaces the playlist's songs (order and removals) with [songIds].
+  Future<void> setPlaylistSongs(String id, List<String> songIds) =>
+      sub('createPlaylist', {'playlistId': id, 'songId': songIds});
 
   Future<({List<Song> songs, List<Album> albums, List<Artist> artists})> search(String q) async {
     final j = (await sub('search3', {'query': q, 'songCount': 40, 'albumCount': 20, 'artistCount': 10}))['searchResult3'] as Map? ?? {};
@@ -246,14 +255,41 @@ class Api {
     return j;
   }
 
-  Future<({String user, bool homie})> me() async {
+  Future<({String user, bool homie, bool admin})> me() async {
     try {
       final j = await apiGet('/api/me') as Map;
-      return (user: '${j['user']}', homie: j['homie'] == true);
+      return (user: '${j['user']}', homie: j['homie'] == true, admin: j['admin'] == true);
     } catch (_) {
-      return (user: _user, homie: false);
+      return (user: _user, homie: false, admin: false);
     }
   }
+
+  // ---- accounts
+  Future<List<Account>> users() async => [for (final u in await apiGet('/api/users') as List) Account.fromJson(u as Map)];
+  Future<void> createUser(String userName, String password, {String? name, bool admin = false}) => apiPost(
+      '/api/users', {'userName': userName, 'password': password, if (name != null && name.isNotEmpty) 'name': name, 'isAdmin': admin});
+  Future<void> updateUser(String id, {String? name, String? password, bool? admin}) => apiPost('/api/users/$id', {
+        if (name != null) 'name': name,
+        if (password != null && password.isNotEmpty) 'password': password,
+        if (admin != null) 'isAdmin': admin,
+      });
+  Future<void> deleteUser(String id) => apiDelete('/api/users/$id');
+  Future<void> changePassword(String current, String next) =>
+      apiPost('/api/account/password', {'current': current, 'password': next});
+
+  // ---- torrent search
+  Future<int> searchTorrents(String q, String kind) async =>
+      ((await apiPost('/api/search', {'q': q, 'kind': kind})) as Map)['id'] as int;
+  Future<({bool running, int total, List<TorrentHit> hits})> searchResults(int id) async {
+    final j = await apiGet('/api/search/$id') as Map;
+    return (
+      running: j['running'] == true,
+      total: (j['total'] as num? ?? 0).toInt(),
+      hits: [for (final r in j['results'] as List? ?? []) TorrentHit.fromJson(r as Map)],
+    );
+  }
+
+  Future<void> stopSearch(int id) => apiDelete('/api/search/$id').then((_) {}, onError: (_) {});
 
   Future<List<SyncedPlaylist>> syncedPlaylists() async =>
       [for (final e in await apiGet('/api/playlists') as List) SyncedPlaylist.fromJson(e as Map)];
@@ -268,7 +304,12 @@ class Api {
 
   Future<List<Torrent>> torrents() async =>
       [for (final e in await apiGet('/api/torrents') as List) Torrent.fromJson(e as Map)];
-  Future<void> addTorrent(String url) => apiPost('/api/torrents', {'url': url});
+  Future<void> addTorrent(String url, {String? kind, String? playlist, String? playlistName}) => apiPost('/api/torrents', {
+        'url': url,
+        if (kind != null) 'kind': kind,
+        if (playlist != null) 'playlist': playlist,
+        if (playlistName != null) 'playlistName': playlistName,
+      });
   Future<void> addTorrentFile(List<int> data) => apiPostBytes('/api/torrents/file', data);
   Future<void> removeTorrent(String hash) => apiDelete('/api/torrents/$hash');
 
