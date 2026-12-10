@@ -672,8 +672,12 @@ class _DevicesSheetState extends State<DevicesSheet> {
                     onTap: () async {
                       Navigator.pop(context);
                       if (Player.I.current != null) {
-                        await Connect.I.transferTo(d);
-                        if (context.mounted) toast(context, 'Playing on ${d.name}');
+                        try {
+                          await Connect.I.transferTo(d);
+                          if (context.mounted) toast(context, 'Playing on ${d.name}');
+                        } catch (e) {
+                          if (context.mounted) toast(context, 'Could not reach ${d.name}: $e');
+                        }
                       } else {
                         Navigator.of(context).push(MaterialPageRoute(builder: (_) => RemotePage(deviceId: d.id)));
                       }
@@ -736,7 +740,12 @@ class _RemotePageState extends State<RemotePage> {
         final d = c.devices.where((x) => x.id == widget.deviceId).firstOrNull;
         if (d == null) return Scaffold(appBar: AppBar(), body: const EmptyState('Device is gone.'));
         final s = d.song;
-        void cmd(String name, [Map<String, dynamic> extra = const {}]) => c.send(d.id, {'cmd': name, ...extra});
+        void cmd(String name, [Map<String, dynamic> extra = const {}]) =>
+            c.send(d.id, {'cmd': name, ...extra}).catchError((Object e) {
+              if (context.mounted) toast(context, 'Could not reach ${d.name}: $e');
+            });
+        final shuffle = d.state?['shuffle'] == true;
+        final repeat = (d.state?['repeat'] as num?)?.toInt() ?? 0;
         final dur = (d.state?['duration_ms'] as num?)?.toDouble() ?? (s?.duration ?? 0) * 1000.0;
         final pos = (_drag ?? d.positionMs(c.serverNow(), c.clockOffset).toDouble()).clamp(0.0, dur > 0 ? dur : 1.0);
         return Scaffold(
@@ -762,6 +771,11 @@ class _RemotePageState extends State<RemotePage> {
                           },
                         ),
                         Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+                          IconButton(
+                            icon: const Icon(Icons.shuffle_rounded),
+                            color: shuffle ? cs.primary : null,
+                            onPressed: () => cmd('shuffle', {'on': !shuffle}),
+                          ),
                           IconButton(iconSize: 36, icon: const Icon(Icons.skip_previous_rounded), onPressed: () => cmd('prev')),
                           FilledButton(
                             style: FilledButton.styleFrom(shape: const CircleBorder(), padding: const EdgeInsets.all(18)),
@@ -769,6 +783,11 @@ class _RemotePageState extends State<RemotePage> {
                             child: Icon(d.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 34),
                           ),
                           IconButton(iconSize: 36, icon: const Icon(Icons.skip_next_rounded), onPressed: () => cmd('next')),
+                          IconButton(
+                            icon: Icon(repeat == 2 ? Icons.repeat_one_rounded : Icons.repeat_rounded),
+                            color: repeat > 0 ? cs.primary : null,
+                            onPressed: () => cmd('repeat', {'mode': (repeat + 1) % 3}),
+                          ),
                         ]),
                         const SizedBox(height: 16),
                         Wrap(spacing: 8, alignment: WrapAlignment.center, children: [

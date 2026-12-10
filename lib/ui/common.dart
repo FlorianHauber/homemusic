@@ -386,8 +386,12 @@ Future<void> pickDeviceAndPlay(BuildContext context, List<Song> songs) async {
     ]),
   );
   if (d != null) {
-    await Connect.I.playOn(d, songs);
-    if (context.mounted) toast(context, 'Playing on ${d.name}');
+    try {
+      await Connect.I.playOn(d, songs);
+      if (context.mounted) toast(context, 'Playing on ${d.name}');
+    } catch (e) {
+      if (context.mounted) toast(context, 'Could not reach ${d.name}: $e');
+    }
   }
 }
 
