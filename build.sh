@@ -38,7 +38,8 @@ if [[ $WHAT == all || $WHAT == web ]]; then
 fi
 
 # keep the source on the server (no build output)
-rsync -a --delete --exclude build/ --exclude .dart_tool/ --exclude android/.gradle/ \
-  --exclude linux/flutter/ephemeral/ --exclude .idea/ ./ "$HOST:$DEST/app/"
+tar czf - --exclude=./build --exclude=./.dart_tool --exclude=./android/.gradle \
+  --exclude=./linux/flutter/ephemeral --exclude=./.idea . |
+  ssh "$HOST" "rm -rf $DEST/app.new && mkdir -p $DEST/app.new && tar xzf - -C $DEST/app.new && rm -rf $DEST/app && mv $DEST/app.new $DEST/app && chmod 600 $DEST/app/android/key.properties $DEST/app/android/keystore/homemusic.jks"
 rm -rf "$OUT"
 echo "published $NAME ($CODE)"
