@@ -43,6 +43,10 @@ flutter:
   uses-material-design: true
 
 # media_kit 1.2.6 with mpv Lua scripts disabled (see third_party/media_kit, "homemusic patch")
+# just_audio_web 0.4.16 that loads a new queue instead of the cached first one
+# (see third_party/just_audio_web, "homemusic patch")
 dependency_overrides:
   media_kit:
     path: third_party/media_kit
+  just_audio_web:
+    path: third_party/just_audio_web
